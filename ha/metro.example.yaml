@@ -1,0 +1,101 @@
+rest:
+  # ---- next trains ---------------------------------------------------------------------------
+  - resource: !secret metro_a_departures_url
+    headers: &prim
+      apikey: !secret prim_api_key
+      Accept: application/json
+    scan_interval: 86400
+    timeout: 20
+    sensor:
+      - name: "Metro A departures"
+        unique_id: metro_a_departures
+        value_template: &count >-
+          {{ (value_json.Siri.ServiceDelivery.StopMonitoringDelivery[0].MonitoredStopVisit | default([])) | count }}
+        json_attributes_path: &path "$.Siri.ServiceDelivery.StopMonitoringDelivery[0]"
+        json_attributes: [MonitoredStopVisit]
+
+  - resource: !secret metro_b_departures_url
+    headers: *prim
+    scan_interval: 86400
+    timeout: 20
+    sensor:
+      - name: "Metro B departures"
+        unique_id: metro_b_departures
+        value_template: *count
+        json_attributes_path: *path
+        json_attributes: [MonitoredStopVisit]
+
+  - resource: !secret metro_c_departures_url
+    headers: *prim
+    scan_interval: 86400
+    timeout: 20
+    sensor:
+      - name: "Metro C departures"
+        unique_id: metro_c_departures
+        value_template: *count
+        json_attributes_path: *path
+        json_attributes: [MonitoredStopVisit]
+
+  # ---- traffic (disruptions), every 10 min -----------------------------------------------------
+  - resource: !secret metro_a_traffic_url
+    headers: *prim
+    scan_interval: 600
+    timeout: 20
+    sensor:
+      - name: "Metro A traffic"
+        unique_id: metro_a_traffic
+        value_template: &active >-
+          {{ (value_json.disruptions | default([])) | selectattr('status', 'eq', 'active') | list | count }}
+        json_attributes: [disruptions]
+
+  - resource: !secret metro_b_traffic_url
+    headers: *prim
+    scan_interval: 600
+    timeout: 20
+    sensor:
+      - name: "Metro B traffic"
+        unique_id: metro_b_traffic
+        value_template: *active
+        json_attributes: [disruptions]
+
+  - resource: !secret metro_c_traffic_url
+    headers: *prim
+    scan_interval: 600
+    timeout: 20
+    sensor:
+      - name: "Metro C traffic"
+        unique_id: metro_c_traffic
+        value_template: *active
+        json_attributes: [disruptions]
+
+automation:
+  - id: example_transit_refresh
+    alias: Example transit refresh
+    mode: single
+    triggers:
+      - trigger: time_pattern
+        minutes: "/2"
+    conditions:
+      - condition: time
+        after: "06:00:00"
+        before: "23:30:00"
+    actions:
+      - action: homeassistant.update_entity
+        target:
+          entity_id: sensor.metro_a_departures
+      - if:
+          - condition: template
+            value_template: "{{ now().minute % 6 == 0 }}"
+        then:
+          - action: homeassistant.update_entity
+            target:
+              entity_id:
+                - sensor.metro_b_departures
+                - sensor.metro_c_departures
+
+# These attributes are large and change every refresh: keep them out of the history database.
+recorder:
+  exclude:
+    entity_globs:
+      - sensor.metro_*_departures
+      - sensor.metro_*_traffic

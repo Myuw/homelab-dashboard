@@ -1,0 +1,96 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const fs = require('node:fs');
+
+test('live status requires subscription and stale alarm state clears on disconnect', () => {
+  const window = {};
+  class Socket {
+    readyState = 1;
+    send(data) { this.last = JSON.parse(data); }
+    receive(msg) { this.onmessage({data: JSON.stringify(msg)}); }
+  }
+  vm.runInNewContext(fs.readFileSync(__dirname + '/js/ha.js', 'utf8'), {
+    window, WebSocket: Socket, fetch: async () => ({headers: new Map()}),
+    setInterval() {}, clearInterval() {}, setTimeout() {}
+  });
+  const client = new window.HAClient('https://ha.example', 'fake');
+  const alarm = 'alarm_control_panel.alarmo';
+  client.start([alarm]);
+  const ws = client.ws;
+  ws.receive({type:'auth_required'});
+  assert.equal(ws.last.access_token, 'fake');
+  ws.receive({type:'auth_ok'});
+  assert.equal(ws.last.type, 'subscribe_entities');
+  assert.equal(client.status, 'connecting');
+  const id = ws.last.id;
+  ws.receive({type:'result', id, success:true});
+  assert.equal(client.status, 'connected');
+  ws.receive({type:'event', id, event:{a:{[alarm]:{s:'disarmed'}}}});
+  assert.equal(client.states[alarm].state, 'disarmed');
+  ws.readyState = 3;
+  ws.onclose();
+  assert.equal(client.status, 'disconnected');
+  assert.equal(client.states[alarm], undefined);
+});
+
+test('subscription updates, doorbell events, and reconnect use the current session', () => {
+  const window = {};
+  const sockets = [];
+  let retry, ping, deadline;
+  class Socket {
+    constructor(url) {
+      assert.equal(url, 'wss://ha.example/api/websocket');
+      sockets.push(this);
+    }
+    readyState = 1;
+    send(data) { this.last = JSON.parse(data); }
+    receive(msg) { this.onmessage({data: JSON.stringify(msg)}); }
+    close() { this.readyState = 3; this.onclose?.(); }
+  }
+  vm.runInNewContext(fs.readFileSync(__dirname + '/js/ha.js', 'utf8'), {
+    window, WebSocket: Socket, fetch: async () => ({headers: new Map()}),
+    setInterval(fn,ms) {if(ms===10000) ping=fn;}, clearInterval() {},
+    setTimeout(fn,ms) {if(ms===5000) deadline=fn; else retry=fn;}
+  });
+  const client = new window.HAClient('https://ha.example', 'fake');
+  const alarm = 'alarm_control_panel.alarmo';
+  const bell = 'input_button.example_ring';
+  client.start([alarm, bell]);
+  function subscribe(ws) {
+    ws.receive({type:'auth_required'});
+    assert.equal(ws.last.type, 'auth');
+    ws.receive({type:'auth_ok'});
+    assert.deepEqual(ws.last.entity_ids, [alarm, bell]);
+    const id = ws.last.id;
+    ws.receive({type:'result', id, success:true});
+    return event => ws.receive({type:'event', id, event});
+  }
+  const update = subscribe(sockets[0]);
+  update({a:{[alarm]:{s:'armed_away'}, [bell]:{s:'unknown'}}});
+  update({c:{[alarm]:{'+':{s:'pending',lc:123,a:{delay:45}}}}});
+  assert.equal(client.states[alarm].state, 'pending');
+  assert.equal(client.states[alarm].attributes.delay, 45);
+  for (const stamp of ['2000-01-01T12:00:00Z','2000-01-01T12:00:05Z']) {
+    update({c:{[bell]:{'+':{s:stamp}}}});
+    assert.equal(client.states[bell].state, stamp);
+  }
+  sockets[0].close();
+  assert.equal(client.states[alarm], undefined);
+  retry();
+  const fresh = subscribe(sockets[1]);
+  fresh({a:{[alarm]:{s:'disarmed'}}});
+  assert.equal(client.states[alarm].state, 'disarmed');
+  assert.equal(client.states[bell], undefined);
+  // A silent socket must not leave the old state up for the 30s entry delay.
+  ping();
+  assert.equal(sockets[1].last.type,'ping');
+  sockets[1].close=()=>{};
+  deadline();
+  assert.equal(client.status,'disconnected');
+  assert.equal(client.states[alarm],undefined);
+  retry();
+  subscribe(sockets[2]);
+  deadline();
+  assert.equal(client.status,'connected');
+});

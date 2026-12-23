@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=1280, initial-scale=1, user-scalable=no">
+  <meta name="theme-color" content="#F2EEE6">
+  <title>Homelab door panel</title>
+  <link rel="stylesheet" href="css/panel.css">
+</head>
+<body>
+  <div class="stage" id="stage">
+    <aside class="side">
+      <div class="clock num" id="clock"></div>
+      <div class="date" id="date"></div>
+      <section class="alarm" id="alarm"></section>
+    </aside>
+    <main class="main">
+      <section class="panel transit" id="transit"></section>
+      <button class="panel wx" id="wx" data-act="week" aria-haspopup="dialog"></button>
+      <section class="tiles" id="tiles"></section>
+    </main>
+
+    <div class="banner" id="banner"></div>
+    <div class="toast" id="toast" aria-live="polite"></div>
+    <div class="sheet-layer" id="sheet"></div>
+    <div class="ambient" id="ambient"></div>
+    <div class="takeover" id="takeover" role="alertdialog"></div>
+    <div class="setup" id="setup"></div>
+    <button class="demo-chip" data-act="demoMenu">Demo</button>
+    <div class="demo-menu" id="demoMenu"></div>
+  </div>
+
+  <script>
+    // Wall-display self-healing: if the scripts failed to load (network blip at boot), retry.
+    setTimeout(function () { if (!window.ICONS || !window.HAClient) location.reload(); }, 10000);
+  </script>
+  <script src="js/config.js"></script>
+  <script src="js/i18n.js"></script>
+  <script src="js/icons.js"></script>
+  <script src="js/ha.js"></script>
+  <script src="js/mock.js"></script>
+  <script src="js/sensors.js"></script>
+  <script src="js/panel.js"></script>
+</body>
+</html>
