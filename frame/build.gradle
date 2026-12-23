@@ -1,0 +1,39 @@
+plugins { id 'com.android.application' version '9.1.0' }
+android {
+    namespace = 'local.homelab.panel'
+    compileSdk = 36
+    // Legacy Android display target.
+    lint { disable += "ExpiredTargetSdkVersion" }
+    buildToolsVersion = '36.1.0'
+    defaultConfig {
+        applicationId = 'local.homelab.panel'
+        minSdk = 23
+        targetSdk = 28
+        versionCode = 16
+        versionName = '1.9.5'
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+        coreLibraryDesugaringEnabled = true
+    }
+    androidResources { noCompress += ['ja','so'] }
+}
+dependencies {
+    implementation 'org.mozilla.geckoview:geckoview-armeabi-v7a:143.0.20251003115653'
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
+}
+
+def panelConfig = file('../private/config.js')
+def stagePanel = tasks.register('stagePanel', Sync) {
+    from(panelConfig.isFile() ? panelConfig : file('../js/config.js')) { into 'js' }
+    from('..') {
+        include 'index.html', 'css/panel.css', 'js/ha.js', 'js/icons.js', 'js/i18n.js', 'js/mock.js', 'js/sensors.js', 'js/panel.js'
+        filesMatching('index.html') {
+            filter { line -> line.replace('<script src="js/panel.js"></script>', '<script src="frame.js"></script><script src="js/panel.js"></script>') }
+        }
+    }
+    into layout.buildDirectory.dir('panel')
+}
+android.sourceSets.main.assets.srcDir('build/panel')
+tasks.named('preBuild').configure { dependsOn(stagePanel) }
