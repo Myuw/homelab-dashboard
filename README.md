@@ -30,6 +30,23 @@ by the alarm. Set unused optional entities to `null` and unused lists to
 from the signed-in account. For ring events, use an input button pressed by
 a Home Assistant automation.
 
+### Restore a private installation
+
+Keep an encrypted backup of `private/` or your private recovery script outside
+the repository. Git ignores `private/`, `.envrc`, `.envrc.*` and `.direnv/`.
+
+If you backed up the dashboard's Bash recovery profile, skip the manual copy
+above. Review the script, then run it from a clean checkout with Node.js installed.
+
+```sh
+bash /path/to/backup/.envrc
+```
+
+The profile recreates `private/config.js`, `private/metro.yaml` and
+`private/presence.mjs`. It stops if an existing file differs. Restore Home
+Assistant, its secrets and any Android signing keys separately. Deploy the
+dashboard using one of the methods below and sign in again.
+
 ### Browser
 
 Leave `haUrl` empty. Run the following from the repository root with a mounted

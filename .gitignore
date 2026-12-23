@@ -1,6 +1,9 @@
 .DS_Store
 .env
 .env.*
+.envrc
+.envrc.*
+.direnv/
 *.local.*
 local.properties
 secrets.*
