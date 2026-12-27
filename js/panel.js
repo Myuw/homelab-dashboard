@@ -166,6 +166,7 @@
     if (!ui.ambient) renderTiles();
   }
   function onChange(ids) {
+    if (ui.vacuumTimer && ids.includes(C.vacuum)) checkVacuum();
     // Keep the last good poll for estimates even while the clock hides the trains.
     for (var line of C.transit?.lines || []) {
       if (!ids.includes(line.departures)) continue;
@@ -307,13 +308,17 @@
       if (v) {
         var vs = bad(v) ? t('offline') : (T['v_' + v.state] || esc(v.state));
         var vb = v.attributes.battery_level;
-        var busy = v.state === 'cleaning' || v.state === 'returning';
+        var canStart = ['docked', 'idle', 'paused'].includes(v.state);
+        var actions = '';
+        if (ui.vacuum) vs = t(ui.vacuum);
+        else if (!bad(v)) {
+          if (canStart) actions += '<button class="btn" data-act="vac" data-s="start">' + icon('play', 22) + t('start') + '</button>';
+          if (v.state !== 'docked') actions += '<button class="btn" data-act="vac" data-s="return_to_base">' + icon('home', 22) + t(canStart ? 'dock' : 'stopDock') + '</button>';
+        }
         out.push(tileHtml({
           icon: 'vacuum', name: t('vacuum'), state: vs, sub: vb != null ? t('battery', { n: vb }) : '',
-          cls: v.state === 'error' ? 'is-warn' : busy ? 'is-active' : '',
-          actions: bad(v) ? '' : '<div class="tile-actions">' +
-            (busy ? '<button class="btn" data-act="vac" data-s="return_to_base">' + icon('home', 22) + t('dock') + '</button>'
-                  : '<button class="btn" data-act="vac" data-s="start">' + icon('play', 22) + t('start') + '</button>') + '</div>'
+          cls: v.state === 'error' ? 'is-warn' : !bad(v) && (ui.vacuum || !canStart) ? 'is-active' : '',
+          actions: actions && '<div class="tile-actions">' + actions + '</div>'
         }));
       }
     }
@@ -911,11 +916,44 @@
     }
     else if (act === 'key') key(b.getAttribute('data-scope'), b.getAttribute('data-k'));
     else if (act === 'dismiss') { ui.doorbellUntil = 0; renderTakeover(); }
-    else if (act === 'vac') call('vacuum', b.getAttribute('data-s'), {}, C.vacuum);
+    else if (act === 'vac') runVacuum(b.getAttribute('data-s'));
     else if (act === 'cover') call('cover', b.getAttribute('data-s'), {}, b.getAttribute('data-e'));
     else if (act === 'light') call('light', 'toggle', {}, b.getAttribute('data-e'));
     else if (act === 'demoMenu') toggleDemoMenu();
     else if (act === 'demo') { ha.demo(b.getAttribute('data-d')); toggleDemoMenu(false); if (b.getAttribute('data-d') === 'rain') loadForecast(); }
+  }
+
+  async function runVacuum(service) {
+    var dock = service === 'return_to_base';
+    if ((!dock && service !== 'start') || ui.vacuum || ui.status !== 'connected' || bad(st(C.vacuum))) return;
+    ui.vacuum = dock ? 'v_stopping' : 'v_starting';
+    renderTiles();
+    try {
+      // Matter's GoHome command alone can leave a cleaning job active.
+      if (dock) {
+        await ha.callService('vacuum', 'stop', {}, C.vacuum);
+        ui.vacuum = 'v_docking';
+        renderTiles();
+      }
+      if (!dock || st(C.vacuum)?.state !== 'docked')
+        await ha.callService('vacuum', service, {}, C.vacuum);
+      ui.vacuumTimer = setTimeout(() => checkVacuum(true), 15000);
+      checkVacuum();
+    } catch (err) {
+      ui.vacuum = null;
+      renderTiles();
+      toast(t('vacuumFailed') + (err?.message ? ' · ' + err.message : ''), 'error');
+    }
+  }
+
+  function checkVacuum(timeout) {
+    var v = st(C.vacuum);
+    var done = ui.vacuum === 'v_starting' ? v?.state === 'cleaning' : ['returning', 'docked'].includes(v?.state);
+    if (!done && !timeout && !bad(v) && v.state !== 'error') return;
+    clearTimeout(ui.vacuumTimer);
+    ui.vacuumTimer = ui.vacuum = null;
+    if (!done) toast(t('vacuumFailed'), 'error');
+    renderTiles();
   }
 
   function call(domain, service, data, entity) {

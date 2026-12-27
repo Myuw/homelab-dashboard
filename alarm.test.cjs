@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-async function simulation({frame=false}={}) {
+async function simulation({frame=false,vacuum=false}={}) {
   const events={}, elements={}, timers=new Set();
   let time=Date.now(), mock;
   const window={PANEL_DEMO:true,innerWidth:1280, innerHeight:800,addEventListener(){}};
@@ -34,6 +34,7 @@ async function simulation({frame=false}={}) {
     }
     time=end;
   }
+  if(vacuum) window.PANEL_CONFIG.vacuum='vacuum.test';
   await events.DOMContentLoaded();
   await advance(50);
   const c=window.PANEL_CONFIG;
@@ -50,6 +51,55 @@ async function simulation({frame=false}={}) {
       await advance(250);
     }};
 }
+
+test('Dock waits for Stop, ignores repeat taps and never offers Start between commands',async()=>{
+  const p=await simulation({vacuum:true});
+  const calls=[],send=p.mock.callService.bind(p.mock);
+  p.mock.callService=(...args)=>{calls.push(args);return send(...args);};
+  p.mock._set(p.c.vacuum,'cleaning');
+  assert.match(p.html('tiles'),/Stop & dock/);
+  const dock=()=>p.click('vac',{'data-s':'return_to_base'});
+  dock();dock();
+  assert.match(p.html('tiles'),/Stopping…/);
+  assert.deepEqual(calls.map(c=>c[1]),['stop']);
+  await p.advance(250);
+  assert.equal(p.mock.states[p.c.vacuum].state,'idle');
+  assert.match(p.html('tiles'),/Docking…/);
+  assert.doesNotMatch(p.html('tiles'),/data-act="vac"/);
+  assert.deepEqual(calls.map(([domain,service,,id])=>[domain,service,id]),[
+    ['vacuum','stop',p.c.vacuum],['vacuum','return_to_base',p.c.vacuum]
+  ]);
+  await p.advance(250);
+  assert.match(p.html('tiles'),/Going home/);
+  await p.advance(6000);
+  assert.match(p.html('tiles'),/Docked.*data-s="start"/);
+});
+
+test('vacuum waits for delayed state updates and reports a failed Stop without sending GoHome',async()=>{
+  const p=await simulation({vacuum:true});
+  const calls=[];
+  p.mock.callService=async(domain,service)=>{
+    calls.push(service);
+    if(service==='stop') throw Error('Stop rejected');
+  };
+  p.click('vac',{'data-s':'start'});
+  await p.advance(500);
+  p.mock._set(p.c.vacuum,'idle');
+  assert.match(p.html('tiles'),/Starting…/);
+  p.mock._set(p.c.vacuum,'cleaning');
+  assert.match(p.html('tiles'),/Stop & dock/);
+  p.mock._set(p.c.vacuum,'paused');
+  assert.match(p.html('tiles'),/data-s="return_to_base"/);
+  p.click('vac',{'data-s':'return_to_base'});
+  await p.advance(1);
+  assert.deepEqual(calls,['start','stop']);
+  assert.match(p.elements['#toast'].textContent,/Stop rejected/);
+  assert.match(p.html('tiles'),/data-s="return_to_base"/);
+  p.click('vac',{'data-s':'start'});
+  await p.advance(15000);
+  assert.match(p.elements['#toast'].textContent,/Vacuum command not confirmed/);
+  assert.match(p.html('tiles'),/data-s="start"/);
+});
 
 test('90-second idle clock shows weather, only green when disarmed and closed',async()=>{
   const p=await simulation();
