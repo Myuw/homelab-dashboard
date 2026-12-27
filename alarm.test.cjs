@@ -8,7 +8,8 @@ async function simulation() {
   let time=Date.now(), mock;
   const window={PANEL_DEMO:true,innerWidth:1280, innerHeight:800,addEventListener(){}};
   const document={
-    addEventListener(name,fn){events[name]=fn;},
+    addEventListener(name,fn,capture){if(name!=='click'||!capture)events[name]=fn;},
+    removeEventListener(){},
     body:{classList:{toggle(){}}},
     querySelector(selector){return elements[selector] ||= {style:{},innerHTML:''};}
   };
@@ -37,7 +38,7 @@ async function simulation() {
   const c=window.PANEL_CONFIG;
   const click=(action,attrs={})=>events.click({target:{closest:()=>({
     getAttribute:key=>key==='data-act'?action:attrs[key]})}});
-  return {mock,c,advance,click,now:()=>time,alarm:()=>mock.states[c.alarm].state,
+  return {mock,c,advance,click,elements,now:()=>time,alarm:()=>mock.states[c.alarm].state,
     tick:events.tick,ambient:()=>elements['#ambient'].className,
     touch:()=>events.pointerdown({preventDefault(){},stopPropagation(){}}),
     sound:()=>mock.states[c.siren.entity].state,
@@ -75,6 +76,39 @@ test('90-second idle clock shows weather, only green when disarmed and closed',a
   assert.doesNotMatch(p.html('ambient'),/Disarmed|Closed|7°/);
   p.touch();
   assert.doesNotMatch(p.ambient(),/is-on/);
+});
+
+test('idle ticks and hidden updates leave markup alone, then wake shows the latest data',async()=>{
+  const p=await simulation();
+  await p.advance(90000);
+  // Exercise transit ticks without crossing midnight or a forecast expiry.
+  const start=new Date(p.now());
+  p.mock.clockOffset=start.setHours(start.getHours()+4,0,0,0)-p.now();
+  p.tick();
+  const clock=p.elements['.amb-clock'], previous=clock.textContent;
+  const writes=[];
+  for (const id of ['ambient','wx','tiles','transit','alarm','sheet','takeover']) {
+    let markup=p.html(id);
+    Object.defineProperty(p.elements['#'+id],'innerHTML',{
+      get(){return markup;},set(html){writes.push(id);markup=html;}
+    });
+  }
+  const dep=p.c.transit.lines[0].departures;
+  p.mock._set(p.c.peephole.battery,'42');
+  p.mock.demo('disrupt');
+  await p.advance(3*60000);p.tick();
+  p.mock._set(dep,'3');
+  await p.advance(60000);p.tick();
+  p.mock._set(dep,'unavailable');
+  assert.notEqual(clock.textContent,previous);
+  assert.deepEqual(writes,[]);
+  p.mock.clockOffset=0;
+  p.touch();
+  assert.match(p.html('tiles'),/Battery 42%/);
+  assert.match(p.html('transit'),/tr-estimate.*Service disrupted/);
+  assert.doesNotMatch(p.ambient(),/is-on/);
+  p.mock._emit([dep]);
+  assert.equal(writes.filter(id=>id==='transit').length,1);
 });
 
 test('front door details are live, read-only and yield to entry or idle',async()=>{
@@ -119,10 +153,12 @@ test('weather header separates current readings from the next hours and uses the
   p.mock.rainy=false;
   p.mock.statusListeners.forEach(fn=>fn('connected'));
   await p.advance(250);
-  assert.match(p.html('wx'),/No umbrella needed/);
   assert.doesNotMatch(p.html('ambient'),/amb-rain is-wet/);
+  p.touch();
+  assert.match(p.html('wx'),/No umbrella needed/);
   p.mock._set(p.c.weather,'rainy',{temperature:0});
   assert.match(p.html('wx'),/>0°.*Take an umbrella.*Rain now/);
+  await p.advance(90000);p.tick();
   assert.match(p.html('ambient'),/amb-rain is-wet/);
 });
 
@@ -148,22 +184,27 @@ test('Local rain timing and probability update both umbrella displays without ch
   await p.advance(90000);p.tick();
   const chance=value=>p.mock._set(p.c.rainProbability,value);
   const forecast=()=>p.html('wx').split('class="fc-strip"')[1];
-  const met=forecast();
+  p.touch();
   assert.match(p.html('wx'),/No umbrella needed.*20% chance/);
   for (const value of ['30','49']) {
     chance(value);
     assert.match(p.html('wx'),/Umbrella optional/);
+    await p.advance(90000);p.tick();
     assert.match(p.html('ambient'),/amb-rain is-possible/);
+    p.touch();
   }
   chance('50');
   assert.match(p.html('wx'),/Take an umbrella.*50% chance/);
+  await p.advance(90000);p.tick();
   assert.match(p.html('ambient'),/amb-rain is-wet/);
-  const start=Date.now()+5*60000;
+  p.touch();
+  const met=forecast(), start=p.now();
   p.mock._set(p.c.nextRain,new Date(start+15*60000).toISOString(),{forecast_time_ref:new Date(start).toISOString()});
   chance('0');
   assert.match(p.html('wx'),/Take an umbrella.*Rain from/);
   assert.equal(forecast(),met);
   await p.advance(21*60000);p.tick();
+  p.touch();
   assert.match(p.html('wx'),/No umbrella needed.*0% chance/);
   chance('105');
   assert.match(p.html('wx'),/Low rain risk/);
@@ -198,6 +239,7 @@ test('a provider outage switches current, hourly, daily and idle weather, then r
   p.mock.rainy=false;
   p.mock._set(weather,'unavailable');
   await p.advance(300);
+  p.touch();
   for (const id of ['ambient','wx']) assert.match(p.html(id),/10°.*Cloudy.*No umbrella needed/);
   assert.match(p.html('wx'),/fc-strip/);
   p.click('week');
@@ -215,17 +257,17 @@ test('an empty or timed-out Met.no response can still load local rain forecasts'
   const p=await simulation();
   await p.advance(300);
   p.mock.states[p.c.weatherFallback]={state:'cloudy',attributes:{temperature:9}};
-  for (const failure of [()=>Promise.resolve({}),()=>new Promise(()=>{})]) {
+  for (const failure of [()=>Promise.resolve({}),()=>Promise.reject({code:'timeout'})]) {
     const calls=[];
-    p.mock.callService=(_domain,_action,_data,id)=>{
-      calls.push(id);
+    p.mock.callService=(_domain,_action,_data,id,_respond,timeoutMs)=>{
+      calls.push([id,timeoutMs]);
       if (id===p.c.weather) return failure();
       const hour={datetime:new Date(p.now()+3600000).toISOString(),temperature:6,condition:'rainy'};
       return Promise.resolve({response:{[id]:{forecast:[hour]}}});
     };
     p.mock.statusListeners.forEach(fn=>fn('connected'));
-    await p.advance(7100);
-    assert.deepEqual(calls,[p.c.weather,p.c.weatherFallback]);
+    await p.advance(0);
+    assert.deepEqual(calls,[[p.c.weather,7000],[p.c.weatherFallback,7000]]);
     assert.match(p.html('wx'),/Take an umbrella.*6°/);
   }
 });
@@ -285,7 +327,10 @@ test('only recent, newer doorbell timestamps wake the panel',async()=>{
   p.click('dismiss');
   ring('unavailable');ring(stamp);
   assert.equal(p.html('takeover'),'');
+  await p.advance(90000);p.tick();
+  assert.match(p.ambient(),/is-on/);
   p.mock.demo('ring');
+  assert.doesNotMatch(p.ambient(),/is-on/);
   assert.match(p.html('takeover'),/Someone is at the door/);
   await p.advance(45000);p.tick();
   assert.equal(p.html('takeover'),'');
@@ -299,15 +344,19 @@ test('expired dry forecasts disappear on both screens and a fresh rain warning s
   p.mock.callService=async()=>{throw Error('offline');};
   p.mock.reconnect();
   await p.advance(4001);
+  p.touch();
   assert.match(p.html('wx'),/No umbrella needed/);
   await p.advance(3600000);p.tick();
   p.mock._emit([p.c.weather]);
+  p.touch();
   assert.doesNotMatch(p.html('wx'),/fc-strip|No umbrella needed/);
   assert.doesNotMatch(p.html('ambient'),/No umbrella needed/);
   p.mock._set(p.c.weather,'unavailable');
+  await p.advance(90000);p.tick();
   for (const id of ['wx','ambient']) assert.match(p.html(id),/Rain risk unknown/);
   const ref=new Date(p.now()).toISOString();
   p.mock._set(p.c.nextRain,ref,{forecast_time_ref:ref});
+  p.touch();
   for(const id of ['wx','ambient']) assert.match(p.html(id),/Take an umbrella/);
   let refreshed=false;
   p.mock.callService=async()=>{refreshed=true;return {};};

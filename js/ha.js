@@ -96,6 +96,7 @@
         var p = self.pending[m.id];
         if (!p) return;
         delete self.pending[m.id];
+        clearTimeout(p.timer);
         if (m.type === 'pong' || m.success) p.resolve(m.result);
         else p.reject(m.error || { code: 'unknown', message: 'Failed' });
       } else if (m.type === 'event') {
@@ -115,7 +116,10 @@
     if (ws.readyState < 2) ws.close();
     clearInterval(this.pingTimer);
     clearInterval(this.clockTimer);
-    for (var p of Object.values(this.pending)) p.reject({code:'disconnected', message:'Connection lost'});
+    for (var p of Object.values(this.pending)) {
+      clearTimeout(p.timer);
+      p.reject({code:'disconnected', message:'Connection lost'});
+    }
     this.pending = {};
     this.subs = {};
     var removed = Object.keys(this.states);
@@ -138,19 +142,25 @@
     var self = this;
     clearInterval(this.pingTimer);
     this.pingTimer = setInterval(function () {
-      var ws = self.ws, answered = false;
-      self.send({ type: 'ping' }).then(function () { answered = true; }, function () {});
-      setTimeout(function () { if (!answered && self.ws === ws) self.reconnect(); }, 5000);
+      var ws = self.ws;
+      self.send({ type: 'ping' }, 5000).catch(function () {
+        if (self.ws === ws) self.reconnect();
+      });
     }, 10000);
   };
 
-  HA.prototype.send = function (msg) {
+  HA.prototype.send = function (msg, timeoutMs = 30000) {
     var self = this;
     return new Promise(function (resolve, reject) {
       if (!self.ws || self.ws.readyState !== 1) return reject({ code: 'disconnected', message: 'Not connected' });
-      msg.id = self.id++;
-      self.pending[msg.id] = { resolve: resolve, reject: reject };
+      var id = msg.id = self.id++;
       self.ws.send(JSON.stringify(msg));
+      // Pongs can still arrive while an individual service call never answers.
+      var timer = setTimeout(function () {
+        delete self.pending[id];
+        reject({code:'timeout', message:'No response from Home Assistant'});
+      }, timeoutMs);
+      self.pending[id] = { resolve, reject, timer };
     });
   };
 
@@ -194,11 +204,11 @@
     if (changed.length) this._emit(changed);
   };
 
-  HA.prototype.callService = function (domain, service, data, entityId, returnResponse) {
+  HA.prototype.callService = function (domain, service, data, entityId, returnResponse, timeoutMs) {
     var msg = { type: 'call_service', domain: domain, service: service, service_data: data || {} };
     if (entityId) msg.target = { entity_id: entityId };
     if (returnResponse) msg.return_response = true;
-    return this.send(msg);
+    return this.send(msg, timeoutMs);
   };
 
   window.HAClient = HA;

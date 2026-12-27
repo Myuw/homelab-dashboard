@@ -77,6 +77,16 @@ gradle -p frame assembleDebug
 Find the APK under `frame/build/outputs/apk/debug/`. Release builds require
 your own signing setup.
 
+If Android kills the web process or it crashes, the launcher reopens the
+dashboard. Repeated failures back off from one to 30 seconds. Recovery clears
+unfinished keypad input and does not retry commands.
+
+To check a blank screen, connect ADB and run
+`adb logcat -v time -s PanelActivity`. The launcher logs crashes, kills,
+memory warnings and a memory sample after one minute and every five minutes
+thereafter. Compare `tabPssKB` for the same renderer PID with `availableKB`
+for the frame. Capture the log before rebooting.
+
 ## Optional Home Assistant examples
 
 - **Transit** — `ha/metro.example.yaml` is a package for three PRIM feeds.

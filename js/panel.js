@@ -163,9 +163,15 @@
       }
       ui.motionHistory = 'ready';
     } catch (e) { ui.motionHistory = 'error'; }
-    renderTiles();
+    if (!ui.ambient) renderTiles();
   }
   function onChange(ids) {
+    // Keep the last good poll for estimates even while the clock hides the trains.
+    for (var line of C.transit?.lines || []) {
+      if (!ids.includes(line.departures)) continue;
+      var dep = st(line.departures);
+      if (!bad(dep) && Array.isArray(dep.attributes?.MonitoredStopVisit)) lastDepartures.set(line.departures, dep);
+    }
     var motion = C.peephole && st(C.peephole.motion);
     if (motion && motion.state === 'on') rememberMotion(motion.last_changed);
     var db = st(C.doorbell);
@@ -190,11 +196,19 @@
       if (bad(st(source))) ui.weatherId = null;
       else if (source !== ui.weatherId) loadForecast();
     }
-    renderAll();
+    if (!ui.ambient || [C.alarm, C.door, C.weather, C.weatherFallback, C.nextRain, C.rainProbability].some(id => ids.includes(id)))
+      renderAll();
   }
 
   // ------------------------------------------------------------ render
+  function setMarkup(el, html) {
+    if (el._markup === html) return;
+    el.innerHTML = html;
+    el._markup = html;
+  }
+
   function renderAll() {
+    if (ui.ambient) return renderAmbient();
     renderAlarm();
     renderTakeover();
     renderSheet();
@@ -325,7 +339,7 @@
         '<div class="tile-head">' + icon('bulb', 26) + '<span class="label">' + esc(c.name) + '</span></div>' +
         '<b class="tile-state">' + (bad(x) ? t('offline') : x.state === 'on' ? t('on') : t('off')) + '</b><span class="tile-sub"></span></button>');
     });
-    $('#tiles').innerHTML = out.join('');
+    setMarkup($('#tiles'), out.join(''));
   }
 
 
@@ -360,9 +374,15 @@
     out.sort(function (a, b) { return a.at - b.at; });
     return out;
   }
-  function plain(html) {
-    try { return (new DOMParser().parseFromString(String(html), 'text/html').body.textContent || '').replace(/\s+/g, ' ').trim(); }
-    catch (e) { return String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(); }
+  var noticeText = new WeakMap();
+  function plain(message) {
+    if (noticeText.has(message)) return noticeText.get(message);
+    var text = message.text;
+    try { text = new DOMParser().parseFromString(text, 'text/html').body.textContent || ''; }
+    catch (e) { text = text.replace(/<[^>]+>/g, ' '); }
+    text = text.replace(/\s+/g, ' ').trim();
+    noticeText.set(message, text);
+    return text;
   }
   // PRIM also uses service severity codes for station equipment. A mixed
   // notice still matters if it explicitly says trains or stops are affected.
@@ -387,8 +407,8 @@
       msgs.forEach(function (m) {
         if (!m || typeof m.text !== 'string') return;
         var types = Array.isArray(m.channel?.types) ? m.channel.types : [];
-        if (!title && types.indexOf('title') > -1 && m.text) title = plain(m.text);
-        if (!body && types.indexOf('title') === -1 && m.text) body = plain(m.text);
+        if (!title && types.indexOf('title') > -1 && m.text) title = plain(m);
+        if (!body && types.indexOf('title') === -1 && m.text) body = plain(m);
       });
       var level = trainImpact(eff, [title, body, d.cause, d.category, d.severity && d.severity.name].join(' '));
       if (!level) return null;
@@ -408,8 +428,7 @@
   function lineRow(L, i) {
     var dep = st(L.departures), issues = lineIssues(L);
     var trains = lineTrains(L, dep), estimate;
-    if (trains) lastDepartures.set(L.departures, dep);
-    else if (dep?.state === 'unavailable' && ui.status === 'connected') {
+    if (dep?.state === 'unavailable' && ui.status === 'connected') {
       // Bridge one missed two-minute poll. Never carry forward an at-platform flag.
       var prior = lastDepartures.get(L.departures);
       var age = nowMs() - prior?.last_updated;
@@ -473,8 +492,8 @@
   function renderTransit() {
     var el = $('#transit'), lines = (C.transit && C.transit.lines) || [];
     if (!lines.length) { el.style.display = 'none'; return; }
-    el.innerHTML = '<div class="tile-head"><span class="label">' + esc(C.transit.title || t('metro')) + '</span></div>' +
-      lines.map(lineRow).join('');
+    setMarkup(el, '<div class="tile-head"><span class="label">' + esc(C.transit.title || t('metro')) + '</span></div>' +
+      lines.map(lineRow).join(''));
   }
 
   // ------------------------------------------------------------ forecast + umbrella
@@ -489,12 +508,8 @@
     var other = first === C.weather ? C.weatherFallback : C.weather;
     for (var id of [first, other]) {
       if (!id || (id === other && bad(st(id)))) continue;
-      var timeout;
       try {
-        var r = await Promise.race([
-          ha.callService('weather', 'get_forecasts', {type:type}, id, true),
-          new Promise(function (_, reject) { timeout = setTimeout(reject, 7000); })
-        ]);
+        var r = await ha.callService('weather', 'get_forecasts', {type:type}, id, true, 7000);
         var rows = (r.response || r)[id]?.forecast;
         if (!Array.isArray(rows)) continue;
         var start = type === 'daily' ? localDay(nowMs()) : nowMs() - 3600000;
@@ -502,7 +517,6 @@
           (h.condition || Number.isFinite(h.temperature) || Number.isFinite(h.precipitation) || Number.isFinite(h.precipitation_probability)));
         if (valid.some(h => type === 'daily' || Date.parse(h.datetime) > nowMs())) return valid;
       } catch (e) { console.warn('Forecast unavailable', id, type); }
-      finally { clearTimeout(timeout); }
     }
     return [];
   }
@@ -516,8 +530,8 @@
       ui.forecast = rows;
       ui.forecastAt = nowMs();
     }
-    renderForecast();
-    renderAmbient();
+    if (ui.ambient) renderAmbient();
+    else renderForecast();
   }
   function freshHours() {
     var age = nowMs() - ui.forecastAt;
@@ -602,12 +616,12 @@
         (amount ? '<span class="fc-r num">' + amount + '</span>' : '') + '</div>';
     }).join('');
     el.className = 'panel wx' + u.cls;
-    el.innerHTML = '<div class="wx-top"><div class="wx-current">' +
+    setMarkup(el, '<div class="wx-top"><div class="wx-current">' +
       (live && W_ICON[w.state] ? icon(W_ICON[w.state],48) : '') +
       '<strong class="num">' + temp + '</strong><div><b>' + condition + '</b><small>' + range + '</small></div></div>' +
       verdict + '<span class="week-link">' + t('week') + ' →</span></div>' +
       '<div class="wx-details"><b>' + (hours.length ? t('hourly') : t('noData')) + '</b>' + extra.join(' · ') + '</div>' +
-      (hours.length ? '<div class="fc-strip" style="grid-template-columns:repeat(' + hours.length + ',minmax(0,1fr))">' + strip + '</div>' : '');
+      (hours.length ? '<div class="fc-strip" style="grid-template-columns:repeat(' + hours.length + ',minmax(0,1fr))">' + strip + '</div>' : ''));
   }
 
   var W_ICON = { 'clear-night': 'moon', cloudy: 'cloud', fog: 'fog', hail: 'snow', lightning: 'storm', 'lightning-rainy': 'storm', partlycloudy: 'partly', pouring: 'rain', rainy: 'rain', snowy: 'snow', 'snowy-rainy': 'snow', sunny: 'sun', windy: 'wind', 'windy-variant': 'wind', exceptional: 'storm' };
@@ -775,16 +789,18 @@
 
   function renderAmbient() {
     var el = $('#ambient');
-    el.className = 'ambient' + (ui.ambient ? ' is-on' : '') + (isNight() ? ' is-night' : '');
-    if (!ui.ambient) return;
+    if (!ui.ambient) { el.className = 'ambient'; return; }
     var online = ui.status === 'connected';
     var a = online && st(C.alarm), L = alarmLook(a), d = doorReading(), now = new Date(nowMs());
-    el.className += a && a.state === 'disarmed' && d.closed ? ' is-clear' : ' is-alert';
-    el.innerHTML = '<div class="amb-date">' + dateLine(now) + '</div>' +
-      '<div class="amb-clock num">' + hm(now) + '</div>' +
+    var cls = 'ambient is-on' + (isNight() ? ' is-night' : '') + (a && a.state === 'disarmed' && d.closed ? ' is-clear' : ' is-alert');
+    if (el.className !== cls) el.className = cls;
+    setMarkup(el, '<div class="amb-date">' + dateLine(now) + '</div>' +
+      '<div class="amb-clock num"></div>' +
       '<div class="amb-row"><span>' + icon(L.icon, 32) + L.label + '</span>' +
       '<span>' + icon(d.icon, 32) + t('door') + ' · ' + d.label + '</span></div>' +
-      ambientWeather() + '<div class="amb-hint">' + t('tapToWake') + '</div>';
+      ambientWeather() + '<div class="amb-hint">' + t('tapToWake') + '</div>');
+    var clock = $('.amb-clock');
+    if (clock.textContent !== hm(now)) clock.textContent = hm(now);
   }
 
   function renderBanner(detail) {
@@ -817,10 +833,15 @@
       ui.lastMinute = now.getMinutes();
       $('#clock').textContent = hm(now);
       $('#date').textContent = dateLine(now);
-      if (ha) { renderTiles(); renderForecast(); renderAmbient(); }
+      if (ui.ambient) renderAmbient();
+      else if (ha) { renderTiles(); renderForecast(); }
     }
     if (!ha) return;
-    if (now.getSeconds() % 20 === 0) { renderTransit(); refreshDisruptedLine(now); }
+    if (now.getSeconds() % 20 === 0) {
+      if (!ui.ambient) renderTransit();
+      refreshDisruptedLine(now);
+    }
+    if (ui.ambient) return;
     var a = st(C.alarm);
     var c1 = document.querySelector('[data-count="alarm"]');
     if (c1 && a) { var r1 = remaining(a); if (r1 != null) c1.textContent = t('leavingIn', { t: mmss(r1) }); }
@@ -839,17 +860,17 @@
       renderSheet();
     }
     var busy = ui.sheet || (a && (a.state === 'pending' || a.state === 'triggered')) || ui.doorbellUntil;
-    if (!ui.ambient && !busy && Date.now() - ui.lastTouch >= (C.idleSeconds || 90) * 1000) { ui.ambient = true; renderAmbient(); }
+    if (!busy && Date.now() - ui.lastTouch >= (C.idleSeconds || 90) * 1000) { ui.ambient = true; renderAmbient(); }
   }
 
   function wake() {
     ui.lastTouch = Date.now();
-    if (ui.ambient) { ui.ambient = false; renderAmbient(); }
+    ui.ambient = false;
   }
 
   function onTouch(e) {
     ui.lastTouch = Date.now();
-    if (ui.ambient) { e.preventDefault(); e.stopPropagation(); wake(); swallowNextClick(); }
+    if (ui.ambient) { e.preventDefault(); e.stopPropagation(); wake(); renderAll(); swallowNextClick(); }
   }
   function swallowNextClick() {
     var h = function (e) { e.stopPropagation(); e.preventDefault(); document.removeEventListener('click', h, true); };

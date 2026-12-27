@@ -12,7 +12,7 @@ test('live status requires subscription and stale alarm state clears on disconne
   }
   vm.runInNewContext(fs.readFileSync(__dirname + '/js/ha.js', 'utf8'), {
     window, WebSocket: Socket, fetch: async () => ({headers: new Map()}),
-    setInterval() {}, clearInterval() {}, setTimeout() {}
+    setInterval() {}, clearInterval() {}, setTimeout() {}, clearTimeout() {}
   });
   const client = new window.HAClient('https://ha.example', 'fake');
   const alarm = 'alarm_control_panel.alarmo';
@@ -34,7 +34,7 @@ test('live status requires subscription and stale alarm state clears on disconne
   assert.equal(client.states[alarm], undefined);
 });
 
-test('subscription updates, doorbell events, and reconnect use the current session', () => {
+test('subscription updates, doorbell events, and reconnect use the current session', async () => {
   const window = {};
   const sockets = [];
   let retry, ping, deadline;
@@ -51,7 +51,7 @@ test('subscription updates, doorbell events, and reconnect use the current sessi
   vm.runInNewContext(fs.readFileSync(__dirname + '/js/ha.js', 'utf8'), {
     window, WebSocket: Socket, fetch: async () => ({headers: new Map()}),
     setInterval(fn,ms) {if(ms===10000) ping=fn;}, clearInterval() {},
-    setTimeout(fn,ms) {if(ms===5000) deadline=fn; else retry=fn;}
+    setTimeout(fn,ms) {if(ms===5000) deadline=fn; else if(ms===1000) retry=fn;}, clearTimeout() {}
   });
   const client = new window.HAClient('https://ha.example', 'fake');
   const alarm = 'alarm_control_panel.alarmo';
@@ -87,10 +87,52 @@ test('subscription updates, doorbell events, and reconnect use the current sessi
   assert.equal(sockets[1].last.type,'ping');
   sockets[1].close=()=>{};
   deadline();
+  await Promise.resolve();
   assert.equal(client.status,'disconnected');
   assert.equal(client.states[alarm],undefined);
   retry();
   subscribe(sockets[2]);
   deadline();
+  await Promise.resolve();
   assert.equal(client.status,'connected');
+});
+
+test('unanswered commands expire independently and leave no callbacks after disconnect', async () => {
+  const window = {}, timers = new Map();
+  class Socket {
+    readyState = 1;
+    send(data) { this.id = JSON.parse(data).id; }
+    reply(id) { this.onmessage({data:JSON.stringify({type:'result',id,success:true})}); }
+  }
+  vm.runInNewContext(fs.readFileSync(__dirname + '/js/ha.js', 'utf8'), {
+    window, WebSocket: Socket, clearInterval() {},
+    setTimeout(fn, ms) { timers.set(fn, ms); return fn; },
+    clearTimeout(fn) { timers.delete(fn); }
+  });
+  const client = new window.HAClient('https://ha.example', 'fake');
+  client.start([]);
+  const ws = client.ws;
+  const forecast = client.callService('weather','get_forecasts',{},'weather.example',true,7000);
+  const stale = ws.id;
+  const other = client.send({type:'get_states'});
+  const [expire] = timers.keys();
+  assert.equal(timers.get(expire),7000);
+  timers.delete(expire);
+  expire();
+  await assert.rejects(forecast, {code:'timeout'});
+  assert.equal(client.pending[stale],undefined);
+  ws.reply(stale);
+  ws.reply(ws.id);
+  await other;
+  assert.equal(timers.size,0);
+  ws.send = () => { throw new Error('socket failure'); };
+  await assert.rejects(client.send({type:'ping'}), /socket failure/);
+  assert.deepEqual(Object.keys(client.pending),[]);
+  ws.send = Socket.prototype.send;
+  const pending = client.send({type:'get_states'});
+  client.stopped = true;
+  ws.readyState = 3;
+  ws.onclose();
+  await assert.rejects(pending, {code:'disconnected'});
+  assert.equal(timers.size,0);
 });

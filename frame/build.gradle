@@ -9,8 +9,8 @@ android {
         applicationId = 'local.homelab.panel'
         minSdk = 23
         targetSdk = 28
-        versionCode = 16
-        versionName = '1.9.5'
+        versionCode = 17
+        versionName = '1.9.6'
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
