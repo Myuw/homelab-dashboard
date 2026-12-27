@@ -101,29 +101,32 @@ test('vacuum waits for delayed state updates and reports a failed Stop without s
   assert.match(p.html('tiles'),/data-s="start"/);
 });
 
-test('90-second idle clock shows weather, only green when disarmed and closed',async()=>{
+test('90-second idle clock shows weather and colors alarm and door independently',async()=>{
   const p=await simulation();
+  const statuses=()=>[...p.html('ambient').matchAll(/<span class="(is-clear|is-alert)">/g)].map(m=>m[1]);
   await p.advance(89949);p.tick();
   assert.doesNotMatch(p.ambient(),/is-on/);
   await p.advance(1);p.tick();
-  assert.match(p.ambient(),/is-on.*is-clear/);
+  assert.match(p.ambient(),/is-on/);
+  assert.deepEqual(statuses(),['is-clear','is-clear']);
   assert.match(p.html('ambient'),/7°.*Partly cloudy.*Take an umbrella/);
   p.mock._set(p.c.peephole.motion,'on');
-  assert.match(p.ambient(),/is-on.*is-clear/);
+  assert.match(p.ambient(),/is-on/);
+  assert.deepEqual(statuses(),['is-clear','is-clear']);
   p.mock.demo('door');
-  assert.match(p.ambient(),/is-alert/);
+  assert.deepEqual(statuses(),['is-clear','is-alert']);
   assert.match(p.html('ambient'),/Front door · Open/);
   p.mock.demo('door');
   p.mock.demo('armed');
-  assert.match(p.ambient(),/is-alert/);
+  assert.deepEqual(statuses(),['is-alert','is-clear']);
   p.mock._alarm('disarmed');
   p.mock._set(p.c.door,'unavailable');
-  assert.match(p.ambient(),/is-alert/);
+  assert.deepEqual(statuses(),['is-clear','is-alert']);
   assert.match(p.html('ambient'),/Front door · Unavailable/);
   p.mock._set(p.c.door,'off');
-  assert.match(p.ambient(),/is-clear/);
+  assert.deepEqual(statuses(),['is-clear','is-clear']);
   p.mock.demo('offline');
-  assert.match(p.ambient(),/is-alert/);
+  assert.deepEqual(statuses(),['is-alert','is-alert']);
   assert.doesNotMatch(p.html('ambient'),/Disarmed|Closed|7°/);
   p.touch();
   assert.doesNotMatch(p.ambient(),/is-on/);

@@ -799,12 +799,13 @@
     if (!ui.ambient) { el.className = 'ambient'; return; }
     var online = ui.status === 'connected';
     var a = online && st(C.alarm), L = alarmLook(a), d = doorReading(), now = new Date(nowMs());
-    var cls = 'ambient is-on' + (isNight() ? ' is-night' : '') + (a && a.state === 'disarmed' && d.closed ? ' is-clear' : ' is-alert');
+    var cls = 'ambient is-on' + (isNight() ? ' is-night' : '');
     if (el.className !== cls) el.className = cls;
     setMarkup(el, '<div class="amb-date">' + dateLine(now) + '</div>' +
       '<div class="amb-clock num"></div>' +
-      '<div class="amb-row"><span>' + icon(L.icon, 32) + L.label + '</span>' +
-      '<span>' + icon(d.icon, 32) + t('door') + ' · ' + d.label + '</span></div>' +
+      '<div class="amb-row">' +
+      '<span class="' + (a && a.state === 'disarmed' ? 'is-clear' : 'is-alert') + '">' + icon(L.icon, 32) + L.label + '</span>' +
+      '<span class="' + (d.closed ? 'is-clear' : 'is-alert') + '">' + icon(d.icon, 32) + t('door') + ' · ' + d.label + '</span></div>' +
       ambientWeather() + '<div class="amb-hint">' + t('tapToWake') + '</div>');
     var clock = $('.amb-clock');
     if (clock.textContent !== hm(now)) clock.textContent = hm(now);

@@ -104,6 +104,12 @@ for the frame. Capture the log before rebooting.
 
 ## Offline tests
 
+Always run the full test suite before committing. Try the affected flows in
+the demo, including edge cases such as unavailable sensors or a lost connection.
+Look for gaps in coverage and add regression tests for bugs. Report unexpected
+behavior with steps to reproduce it, what you expected and what happened.
+Note anything you couldn't verify and suggest alternatives when useful.
+
 Use Node.js with its built-in test runner and Python 3 with Jinja2 installed.
 
 ```sh

@@ -258,24 +258,24 @@ button.tile[aria-haspopup] .tile-head::after { content: '›'; margin-left: auto
 .ambient {
   position: absolute; left: 0; top: 0; right: 0; bottom: 0; z-index: 20; display: none;
   flex-direction: column; align-items: center; justify-content: center; background: #0b0e10; color: #e9e4d9;
-  --signal: #ff746c; --tint: rgba(255, 116, 108, .10);
 }
 .ambient.is-on { display: flex; }
-.ambient.is-clear { --signal: #58dca0; --tint: rgba(88, 220, 160, .10); }
 .ambient.is-night { background: #050607; }
 .ambient.is-night > * { opacity: .48; }
 .amb-date { font-size: 34px; color: #bbbcb7; }
 .amb-clock { color: #fff; font-size: 220px; font-weight: 300; line-height: 1.1; letter-spacing: -.04em; margin: 8px 0 24px; }
-.amb-row, .amb-weather { display: flex; align-items: center; }
-.amb-row { color: var(--signal); background: var(--tint); padding: 16px 30px; border-radius: 40px; font-size: 26px; font-weight: 600; }
-.amb-weather { margin-top: 44px; font-size: 26px; }
-.amb-weather b { font-size: 36px; font-weight: 500; }
-.amb-rain .i { color: #5ddeac; }
-.amb-rain.is-unknown .i { color: #bbbcb7; }
-.amb-rain.is-wet .i { color: #63adff; }
-.amb-rain.is-possible .i { color: #ffc465; }
+.amb-row, .amb-weather { display: flex; align-items: center; gap: 26px; font-size: 26px; }
 .amb-row span, .amb-weather span { display: flex; gap: 12px; align-items: center; }
-.amb-row span + span, .amb-weather span + span { margin-left: 26px; padding-left: 26px; border-left: 2px solid rgba(233,228,217,.2); }
+.amb-row span, .amb-rain.is-wet, .amb-rain.is-possible { padding: 16px 30px; border-radius: 40px; font-weight: 600; }
+.amb-row .is-clear { color: #58dca0; background: rgba(88, 220, 160, .10); }
+.amb-row .is-alert { color: #ff746c; background: rgba(255, 116, 108, .10); }
+.amb-weather { margin-top: 44px; }
+.amb-weather b { font-size: 36px; font-weight: 500; }
+.amb-weather span + .amb-rain:not(.is-wet, .is-possible) { padding-left: 26px; border-left: 2px solid rgba(233,228,217,.2); }
+.amb-rain:not(.is-wet, .is-possible) .i { color: #5ddeac; }
+.amb-rain.is-unknown .i { color: #bbbcb7; }
+.amb-rain.is-wet { color: #63adff; background: rgba(99, 173, 255, .10); }
+.amb-rain.is-possible { color: #ffc465; background: rgba(255, 196, 101, .10); }
 .amb-hint { position: absolute; bottom: 32px; font-size: 20px; color: #878b8a; }
 
 /* setup + demo */
