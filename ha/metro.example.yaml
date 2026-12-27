@@ -10,7 +10,11 @@ rest:
       - name: "Metro A departures"
         unique_id: metro_a_departures
         value_template: &count >-
-          {{ (value_json.Siri.ServiceDelivery.StopMonitoringDelivery[0].MonitoredStopVisit | default([])) | count }}
+          {% set siri = (value_json | default({})).Siri | default({}) %}
+          {% set service = siri.ServiceDelivery | default({}) %}
+          {% set stops = service.StopMonitoringDelivery | default([]) %}
+          {% set visits = (stops[0] | default({})).MonitoredStopVisit | default(none) %}
+          {{ visits | count if visits is sequence and visits is not string and visits is not mapping else 'unknown' }}
         json_attributes_path: &path "$.Siri.ServiceDelivery.StopMonitoringDelivery[0]"
         json_attributes: [MonitoredStopVisit]
 
@@ -45,7 +49,10 @@ rest:
       - name: "Metro A traffic"
         unique_id: metro_a_traffic
         value_template: &active >-
-          {{ (value_json.disruptions | default([])) | selectattr('status', 'eq', 'active') | list | count }}
+          {% set issues = (value_json | default({})).disruptions | default(none) %}
+          {{ issues | select('mapping') | map(attribute='status', default='active')
+             | select('in', ['active', none, '', false]) | list | count
+             if issues is sequence and issues is not string and issues is not mapping else 'unknown' }}
         json_attributes: [disruptions]
 
   - resource: !secret metro_b_traffic_url

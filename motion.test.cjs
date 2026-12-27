@@ -166,6 +166,19 @@ test('Live motion wins over older history and lost connection never sets a new d
   assert.match(p.tile(),/Unavailable/);
 });
 
+test('motion history reconnect covers the gap without repeatedly loading a week', async () => {
+  const p = await loadPanel();
+  assert.ok(Date.parse(p.ha.query.start_time) <= Date.now() - 7 * 86400000);
+  await p.history([]);
+  p.ha.connected('disconnected');
+  p.ha.clockOffset = 10 * 60000;
+  p.ha.connected('connected');
+  const start = Date.parse(p.ha.query.start_time);
+  assert.ok(start >= Date.now() - 61000 && start <= Date.now() - 60000);
+  await p.history([{s:'on',lc:Date.now()/1000 + 300}]);
+  assert.match(p.tile(), /5 min ago/);
+});
+
 test('empty history preserves battery and metro statuses distinguish missing, unknown and unavailable',async()=>{
   const p=await loadPanel();
   await p.history([]);

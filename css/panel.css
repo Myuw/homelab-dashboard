@@ -71,11 +71,11 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 /* ---------------------------------------------------------------- main */
 .main { display: flex; flex-direction: column; gap: var(--gap); min-height: 0; min-width: 0; }
 .tiles {
-  flex: none; height: 168px; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
-  gap: var(--gap);
+  flex: none; min-height: 168px; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(240px, 1fr);
+  gap: var(--gap); overflow-x: auto; scroll-snap-type: x proximity;
 }
 .tile {
-  display: flex; flex-direction: column; gap: 4px; padding: 16px; border-radius: var(--r);
+  display: flex; flex-direction: column; gap: 4px; padding: 10px 14px; border-radius: var(--r); scroll-snap-align: start;
   background: var(--card); border: 2px solid var(--line); text-align: left; min-height: 0; overflow: hidden;
 }
 .tile-head { display: flex; align-items: center; gap: 8px; color: var(--mute); }
@@ -84,17 +84,15 @@ button.tile[aria-haspopup] .tile-head { width: 100%; }
 button.tile[aria-haspopup] .tile-head::after { content: '›'; margin-left: auto; font-size: 26px; line-height: 1; }
 .door-reading { display: flex; align-items: center; gap: 12px; font-size: 42px; color: #b53220; }
 .door-reading.is-closed { color: #007a51; }
-.tile-state { font-size: 28px; font-weight: 700; line-height: 1.1; margin-top: 6px; }
+.tile-state { font-size: 28px; font-weight: 700; line-height: 1.1; margin-top: 2px; }
 .tile-sub { font-size: 16px; color: var(--mute); }
 .entrance .tile-sub { margin-top: 6px; font-size: 21px; color: var(--ink-2); }
 .entrance .tile-state { font-variant-numeric: tabular-nums; }
 .tile-actions { margin-top: auto; display: flex; gap: 8px; }
-.tile-actions .btn { flex: 1; min-height: 52px; font-size: 18px; padding: 0 10px; }
+.tile-actions .btn { flex: 1; min-height: 52px; font-size: 18px; padding: 0 6px; gap: 6px; }
 .tile-actions--3 .btn { min-width: 0; }
 .tile.is-warn { border-color: var(--amber); background: #FFF4E0; }
 .tile.is-warn .tile-head { color: #B86A00; }
-.tile.is-alert { border-color: var(--alert); background: var(--alert); color: #fff; }
-.tile.is-alert .tile-head, .tile.is-alert .tile-sub { color: rgba(255, 255, 255, .8); }
 .tile.is-active .tile-head { color: var(--ok); }
 .tile--btn.is-lit { background: #FFE7B0; border-color: #FFC45C; }
 
@@ -129,7 +127,6 @@ button.tile[aria-haspopup] .tile-head::after { content: '›'; margin-left: auto
 .tr-status em { font-style: normal; font-size: 14px; opacity: .8; flex: none; }
 .tr-status.is-ok { background: rgba(0, 163, 108, .12); color: #007A51; }
 .tr-status.is-unknown { background: var(--paper-2); color: var(--mute); }
-.tr-status.is-info { background: var(--paper-2); color: var(--ink-2); }
 .tr-status.is-warn { background: var(--amber); color: #111; }
 .tr-status.is-alert { background: var(--alert); color: #fff; }
 
@@ -284,7 +281,6 @@ button.tile[aria-haspopup] .tile-head::after { content: '›'; margin-left: auto
 .setup-card { width: 760px; display: flex; flex-direction: column; gap: 20px; padding: 48px; border-radius: 28px; background: var(--card); border: 2px solid var(--line); }
 .setup-card h1 { font-size: 44px; }
 .setup-card p { font-size: 24px; color: var(--ink-2); line-height: 1.4; }
-.setup-card code { background: var(--paper-2); padding: 2px 8px; border-radius: 6px; font-size: 20px; }
 .setup-card .btn { background: var(--ink); color: #fff; }
 
 .demo-chip { display: none; position: absolute; right: 24px; top: 24px; z-index: 60; padding: 10px 18px; border-radius: 22px; background: var(--ink); color: #fff; font-size: 16px; font-weight: 700; }

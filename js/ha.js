@@ -25,9 +25,10 @@
   // HA (aiohttp) sends a Date header on every response. Same origin, so the page can read it.
   // Resolution is 1 s: enough for countdowns and train minutes, and it needs no NTP on the frame.
   HA.prototype.syncClock = function () {
-    if (window.frameAuth) return;
     var self = this, t0 = Date.now();
-    return fetch(this.base + '/local/homelab/index.html', { method: 'HEAD', cache: 'no-store' }).then(function (r) {
+    return fetch(this.base + '/local/homelab/index.html', {
+      method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout(10000)
+    }).then(function (r) {
       var d = Date.parse(r.headers.get('Date') || '');
       if (isNaN(d)) return;
       var t1 = Date.now();
@@ -60,6 +61,10 @@
     var ws;
     try { ws = new WebSocket(wsUrl); } catch (e) { return this._scheduleReconnect(); }
     this.ws = ws;
+    // Pongs alone do not confirm that the panel is receiving entity updates.
+    this.connectTimer = setTimeout(function () {
+      if (self.ws === ws && self.status === 'connecting') self.reconnect();
+    }, 15000);
     this._setStatus('connecting');
 
     ws.onmessage = function (ev) {
@@ -74,24 +79,25 @@
         if (typeof self.token === 'function') {
           self.token().then(authenticate, function () {
             if (self.ws !== ws) return;
-            if (!localStorage.getItem('panel.oauth.refresh')) {
+            if (!window.frameAuth.hasRefreshToken()) {
               self.stopped = true;
               self._setStatus('auth_invalid');
             }
-            ws.close();
+            self.reconnect();
           });
         } else authenticate(self.token);
       } else if (m.type === 'auth_ok') {
-        self.retry = 0;
-        self.syncClock();
-        clearInterval(self.clockTimer);
-        self.clockTimer = setInterval(function () { self.syncClock(); }, 30 * 60 * 1000);
+        if (!window.frameAuth) {
+          self.syncClock();
+          clearInterval(self.clockTimer);
+          self.clockTimer = setInterval(function () { self.syncClock(); }, 30 * 60 * 1000);
+        }
         self._subscribe();
         self._startPing();
       } else if (m.type === 'auth_invalid') {
         self.stopped = true;
         self._setStatus('auth_invalid', m.message);
-        ws.close();
+        self.reconnect();
       } else if (m.type === 'result' || m.type === 'pong') {
         var p = self.pending[m.id];
         if (!p) return;
@@ -114,6 +120,7 @@
     this.ws = null;
     ws.onmessage = ws.onclose = null;
     if (ws.readyState < 2) ws.close();
+    clearTimeout(this.connectTimer);
     clearInterval(this.pingTimer);
     clearInterval(this.clockTimer);
     for (var p of Object.values(this.pending)) {
@@ -172,8 +179,9 @@
     var msg = { type: 'subscribe_entities', entity_ids: this.entityIds };
     msg.id = this.id++;
     this.subs[msg.id] = function (ev) { self._apply(ev); };
-    this.pending[msg.id] = { resolve: function () { self._setStatus('connected'); },
-      reject: function () { if (self.ws && self.ws.readyState === 1) self.ws.close(); } };
+    this.pending[msg.id] = { timer: this.connectTimer,
+      resolve: function () { self.retry = 0; self._setStatus('connected'); },
+      reject: function () { self.reconnect(); } };
     this.ws.send(JSON.stringify(msg));
   };
 

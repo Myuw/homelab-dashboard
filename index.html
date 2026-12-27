@@ -31,8 +31,13 @@
   </div>
 
   <script>
-    // Wall-display self-healing: if the scripts failed to load (network blip at boot), retry.
-    setTimeout(function () { if (!window.ICONS || !window.HAClient) location.reload(); }, 10000);
+    // Retry a partial startup, but leave a working sign-in screen alone.
+    setTimeout(function () {
+      var ready = document.getElementById('alarm').hasChildNodes() ||
+        document.getElementById('setup').classList.contains('is-on');
+      if (!ready || !window.ICONS || !window.HAClient ||
+          (document.querySelector('script[src="frame.js"]') && !window.frameAuth)) location.reload();
+    }, 15000);
   </script>
   <script src="js/config.js"></script>
   <script src="js/i18n.js"></script>

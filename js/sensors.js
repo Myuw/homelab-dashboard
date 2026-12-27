@@ -46,12 +46,14 @@ window.PanelSensors = (function () {
     }
   }
   async function open(ha, layer, close) {
-    let field = 'motion';
     const original = {};
     for (const name of Object.keys(fields)) {
       const obj = fieldObject(name);
       if (obj && obj[name]) original[name] = obj[name];
     }
+    const enabled = Object.keys(original);
+    if (!enabled.length) return close();
+    let field = enabled[0];
     const selected = {...original};
     const box = document.createElement('section');
     box.className = 'sheet sensor-picker';
@@ -90,7 +92,7 @@ window.PanelSensors = (function () {
     box.append(tabs, options, footer);
     function redraw() {
       tabs.replaceChildren();
-      for (const name of Object.keys(original)) {
+      for (const name of enabled) {
         const tab = element('button',fields[name][0], () => {field = name; redraw();});
         tab.classList.toggle('selected', name === field);
         tabs.append(tab);
@@ -108,7 +110,7 @@ window.PanelSensors = (function () {
       if (!matches.length) options.append(element('p', fr ? 'Aucun capteur correspondant' : 'No matching entities'));
       options.scrollTop = 0;
       status.textContent = matches.length + (fr ? ' résultats' : ' matches');
-      save.disabled = Object.keys(original).every(name => selected[name] === original[name]);
+      save.disabled = enabled.every(name => selected[name] === original[name]);
     }
     redraw();
   }

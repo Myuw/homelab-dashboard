@@ -152,20 +152,26 @@
     try {
       if (demo) rememberMotion(ha.motionAt);
       else {
+        // Reconnects need only the gap, with overlap for delayed recorder writes.
+        var now = nowMs();
+        var start = now - 7 * 86400000;
+        if (ui.historyThrough <= now) start = Math.max(start, ui.historyThrough - 60000);
         var result = await ha.send({
           type: 'history/history_during_period', entity_ids: [id],
-          start_time: new Date(nowMs() - 7 * 86400000).toISOString(),
+          start_time: new Date(start).toISOString(),
           include_start_time_state: false, significant_changes_only: true, no_attributes: true
         });
         for (var item of result[id] || []) {
           if (item.s === 'on') rememberMotion((item.lc || item.lu) * 1000);
         }
+        ui.historyThrough = now;
       }
       ui.motionHistory = 'ready';
     } catch (e) { ui.motionHistory = 'error'; }
     if (!ui.ambient) renderTiles();
   }
   function onChange(ids) {
+    var wasAmbient = ui.ambient;
     if (ui.vacuumTimer && ids.includes(C.vacuum)) checkVacuum();
     // Keep the last good poll for estimates even while the clock hides the trains.
     for (var line of C.transit?.lines || []) {
@@ -179,11 +185,14 @@
     if (!bad(db) && ids.includes(C.doorbell)) {
       var press = Date.parse(db.state), now = nowMs();
       var until = press + (C.doorbellSeconds || 45) * 1000;
-      if (!firstLoad && press > ui.doorbellSeen && press <= now && now < until) {
-        ui.doorbellUntil = until;
-        wake();
+      // The panel clock can lag HA by a fraction of a second.
+      if (press > ui.doorbellSeen && press <= now + 1000) {
+        ui.doorbellSeen = press;
+        if (!firstLoad && now < until) {
+          ui.doorbellUntil = until;
+          wake();
+        }
       }
-      if (press > ui.doorbellSeen && press <= now) ui.doorbellSeen = press;
     }
     var a = st(C.alarm);
     if (a && ids.indexOf(C.alarm) > -1 && (a.state === 'pending' || a.state === 'triggered')) wake();
@@ -198,7 +207,7 @@
       else if (source !== ui.weatherId) loadForecast();
     }
     if (!ui.ambient || [C.alarm, C.door, C.weather, C.weatherFallback, C.nextRain, C.rainProbability].some(id => ids.includes(id)))
-      renderAll();
+      renderAll(wasAmbient ? null : ids);
   }
 
   // ------------------------------------------------------------ render
@@ -208,14 +217,16 @@
     el._markup = html;
   }
 
-  function renderAll() {
+  function renderAll(ids) {
     if (ui.ambient) return renderAmbient();
-    renderAlarm();
-    renderTakeover();
-    renderSheet();
+    // Replacing a pressed button before pointer-up loses the click.
+    var alarmChanged = !ids || ids.includes(C.alarm);
+    if (alarmChanged || ids.includes(C.doorbell) || ids.includes(C.peephole?.image)) renderTakeover();
+    if (alarmChanged) renderAlarm();
+    if (alarmChanged || !['arm','disarm'].includes(ui.sheet?.kind)) renderSheet();
     renderAmbient();
-    renderTransit();
-    renderForecast();
+    if (!ids || C.transit?.lines?.some(l => ids.includes(l.departures) || ids.includes(l.traffic))) renderTransit();
+    if (!ids || [C.weather, C.weatherFallback, C.nextRain, C.rainProbability].some(id => ids.includes(id))) renderForecast();
     renderTiles();
   }
 
@@ -225,7 +236,7 @@
     if (s === 'arming') return { cls: 'is-arming', icon: 'shield', label: t('st_arming') };
     if (s === 'pending') return { cls: 'is-pending', icon: 'shieldAlert', label: t('st_pending') };
     if (s === 'triggered') return { cls: 'is-alert', icon: 'shieldAlert', label: t('st_triggered') };
-    if (/^armed_/.test(s)) return { cls: 'is-armed', icon: 'shieldCheck', label: t('st_' + s) };
+    if (/^armed_/.test(s)) return { cls: 'is-armed', icon: 'shieldCheck', label: esc(t('st_' + s)) };
     return { cls: 'is-unknown', icon: 'shield', label: t('st_unavailable') };
   }
 
@@ -233,16 +244,18 @@
     var a = st(C.alarm), L = alarmLook(a), el = $('#alarm');
     var sub = '', action = '';
     if (a && !bad(a)) {
-      var who = a.attributes.changed_by;
-      if (who && /^keypad$/i.test(who.trim())) who = 'code';
+      var who = a.attributes?.changed_by;
+      if (typeof who !== 'string') who = '';
+      if (/^keypad$/i.test(who.trim())) who = 'code';
       var by = who ? ' · ' + t('by', { who: esc(who) }) : '';
       sub = t('since', { t: hm(new Date(a.last_changed)) }) + by;
-      if (a.state === 'disarmed') action = '<button class="btn btn--big btn--arm" data-act="arm">' + icon('shield', 30) + t('arm') + '</button>';
-      else action = '<button class="btn btn--big btn--disarm" data-act="disarm">' + icon('shieldOff', 30) + (a.state === 'arming' ? t('cancel') : t('disarm')) + '</button>';
+      if (a.state === 'disarmed') {
+        if (C.armModes?.length !== 0) action = '<button class="btn btn--big btn--arm" data-act="arm">' + icon('shield', 30) + t('arm') + '</button>';
+      } else action = '<button class="btn btn--big btn--disarm" data-act="disarm">' + icon('shieldOff', 30) + (a.state === 'arming' ? t('cancel') : t('disarm')) + '</button>';
       if (a.state === 'arming') {
         var r = remaining(a);
-        var mode = (a.attributes.arm_mode || '').replace('armed_', '');
-        sub = (mode ? t('mode_' + mode) + ' · ' : '') + (r != null ? '<span class="num" data-count="alarm">' + t('leavingIn', { t: mmss(r) }) + '</span>' : '');
+        var mode = a.attributes?.arm_mode;
+        sub = (typeof mode === 'string' && mode ? esc(t('mode_' + mode.replace('armed_', ''))) + ' · ' : '') + (r != null ? '<span class="num" data-count="alarm">' + t('leavingIn', { t: mmss(r) }) + '</span>' : '');
       }
     }
     el.className = 'alarm ' + L.cls;
@@ -284,7 +297,7 @@
       sub:d.changed ? ago(d.changed) : '', cls:d.closed ? '' : 'is-warn'
     }));
     // peephole
-    if (C.peephole) {
+    if (C.peephole && (C.peephole.motion || C.peephole.battery || C.doorbell)) {
       var motion = st(C.peephole.motion), pb = st(C.peephole.battery);
       var battery = !bad(pb) && String(pb.state).trim() !== '' && +pb.state >= 0 && +pb.state <= 100 ? Math.round(+pb.state) : null;
       var active = motion && motion.state === 'on';
@@ -316,7 +329,7 @@
           if (v.state !== 'docked') actions += '<button class="btn" data-act="vac" data-s="return_to_base">' + icon('home', 22) + t(canStart ? 'dock' : 'stopDock') + '</button>';
         }
         out.push(tileHtml({
-          icon: 'vacuum', name: t('vacuum'), state: vs, sub: vb != null ? t('battery', { n: vb }) : '',
+          icon: 'vacuum', name: t('vacuum'), state: vs, sub: vb != null ? t('battery', { n: esc(vb) }) : '',
           cls: v.state === 'error' ? 'is-warn' : !bad(v) && (ui.vacuum || !canStart) ? 'is-active' : '',
           actions: actions && '<div class="tile-actions">' + actions + '</div>'
         }));
@@ -340,7 +353,7 @@
     (C.lights || []).forEach(function (c) {
       var x = st(c.entity);
       if (!x) return;
-      out.push('<button class="tile tile--btn' + (x.state === 'on' ? ' is-lit' : '') + '" data-act="light" data-e="' + c.entity + '">' +
+      out.push('<button class="tile tile--btn' + (x.state === 'on' ? ' is-lit' : '') + '" data-act="light" data-e="' + c.entity + '"' + (bad(x) ? ' disabled' : '') + '>' +
         '<div class="tile-head">' + icon('bulb', 26) + '<span class="label">' + esc(c.name) + '</span></div>' +
         '<b class="tile-state">' + (bad(x) ? t('offline') : x.state === 'on' ? t('on') : t('off')) + '</b><span class="tile-sub"></span></button>');
     });
@@ -780,7 +793,7 @@
       return;
     }
     var body;
-    if (s.kind === 'arm' && !s.mode && window.frameAuth) {
+    if (s.kind === 'arm' && !s.mode && frameArmMode()) {
       body = '<h2>' + esc(s.error) + '</h2><button class="btn" data-act="arm">' + t('retry') + '</button>';
     } else if (s.kind === 'arm' && !s.mode) {
       body = '<h2>' + (s.error ? esc(s.error) : t('chooseMode')) + '</h2><div class="modes">' + (C.armModes || ['away']).map(function (m) {
@@ -791,7 +804,8 @@
     } else {
       body = '<h2>' + (s.kind === 'disarm' ? t('enterCodeToDisarm') : t('enterCodeToArm') + ' · ' + t('mode_' + s.mode)) + '</h2>' + keypad(s, 'sheet');
     }
-    el.innerHTML = '<div class="sheet">' + '<button class="sheet-close" data-act="closeSheet" aria-label="' + t('close') + '">' + icon('x', 32) + '</button>' + body + '</div>';
+    var close = s.busy ? '' : '<button class="sheet-close" data-act="closeSheet" aria-label="' + t('close') + '">' + icon('x', 32) + '</button>';
+    el.innerHTML = '<div class="sheet">' + close + body + '</div>';
   }
 
   function renderAmbient() {
@@ -856,19 +870,17 @@
     var c2 = document.querySelector('[data-count="tk"]');
     if (c2 && a) { var r2 = remaining(a); if (r2 != null) c2.textContent = Math.max(0, Math.ceil(r2)); }
     if (ui.doorbellUntil && ui.doorbellUntil <= nowMs()) { ui.doorbellUntil = 0; renderTakeover(); }
-    if (Date.now() - ui.lastTouch > 20000) {
-      if (ui.sheet && ['arm','disarm'].includes(ui.sheet.kind) && !ui.sheet.busy) {
-        ui.sheet = null;
-        renderSheet();
-      }
-      if (ui.tk.code && !ui.tk.busy) { ui.tk.code = ''; renderTakeover(); }
+    if (ui.tk.code && Date.now() - ui.tk.lastInput >= 20000) {
+      ui.tk.code = '';
+      renderTakeover();
     }
-    if (ui.sheet && ['week','line','doorInfo'].includes(ui.sheet.kind) && Date.now() - ui.lastTouch >= (C.idleSeconds || 90) * 1000) {
+    var idle = Date.now() - ui.lastTouch >= (C.idleSeconds || 90) * 1000;
+    if (ui.sheet && !ui.sheet.busy && (ui.sheet.lastInput != null ? Date.now() - ui.sheet.lastInput >= 20000 : idle)) {
       ui.sheet = null;
       renderSheet();
     }
     var busy = ui.sheet || (a && (a.state === 'pending' || a.state === 'triggered')) || ui.doorbellUntil;
-    if (!busy && Date.now() - ui.lastTouch >= (C.idleSeconds || 90) * 1000) { ui.ambient = true; renderAmbient(); }
+    if (!busy && idle) { ui.ambient = true; renderAmbient(); }
   }
 
   function wake() {
@@ -887,10 +899,17 @@
   }
 
   // ------------------------------------------------------------ actions
+  function frameArmMode() {
+    if (!window.frameAuth) return null;
+    var modes = C.armModes || ['away'];
+    return modes.includes('away') ? 'away' : modes.length === 1 ? modes[0] : null;
+  }
+
   function onClick(e) {
     var b = e.target.closest('[data-act]');
     if (!b) return;
     var act = b.getAttribute('data-act');
+    if (ui.sheet?.busy && act !== 'dismiss') return;
     if (act === 'week') openWeek();
     else if (act === 'doorInfo') { ui.sheet = {kind:'doorInfo'}; renderSheet(); }
     else if (act === 'sensors' && !demo) {
@@ -901,17 +920,18 @@
       });
     }
     else if (act === 'arm') {
-      if (ui.sheet?.busy) return;
-      ui.sheet = { kind: 'arm', mode: window.frameAuth ? 'away' : null, code: '', error: '' };
+      if (C.armModes?.length === 0) return;
+      ui.sheet = { kind: 'arm', mode: frameArmMode(), code: '', error: '', lastInput: Date.now() };
       if (ui.sheet.mode && canArmWithoutCode(st(C.alarm))) submitAlarm(ui.sheet, 'sheet');
       else renderSheet();
     }
-    else if (act === 'disarm') { ui.sheet = { kind: 'disarm', code: '', error: '' }; renderSheet(); }
+    else if (act === 'disarm') { ui.sheet = { kind: 'disarm', code: '', error: '', lastInput: Date.now() }; renderSheet(); }
     else if (act === 'closeSheet') { ui.sheet = null; renderSheet(); }
     else if (act === 'lineInfo') { ui.sheet = { kind: 'line', i: +b.getAttribute('data-i') }; renderSheet(); }
     else if (act === 'mode') {
       if (!ui.sheet || ui.sheet.kind !== 'arm' || ui.sheet.busy || ui.sheet.mode) return;
       ui.sheet.mode = b.getAttribute('data-m');
+      ui.sheet.lastInput = Date.now();
       if (canArmWithoutCode(st(C.alarm))) submitAlarm(ui.sheet, 'sheet');
       else renderSheet();
     }
@@ -958,15 +978,16 @@
   }
 
   function call(domain, service, data, entity) {
-    return ha.callService(domain, service, data, entity).catch(function (err) {
-      toast(t('failed') + (err && err.message ? ' · ' + err.message : ''), 'error');
-      throw err;
+    if (ui.status !== 'connected' || bad(st(entity))) return;
+    ha.callService(domain, service, data, entity).catch(function (err) {
+      toast(t('deviceFailed') + (err?.message ? ' · ' + err.message : ''), 'error');
     });
   }
 
   function key(scope, k) {
     var s = scope === 'tk' ? ui.tk : ui.sheet;
     if (!s || s.busy) return;
+    s.lastInput = Date.now();
     s.error = '';
     if (k === 'clear') s.code = s.code.slice(0, -1);
     else if (k === 'ok') { if (s.code) return submitAlarm(s, scope); }
@@ -975,7 +996,7 @@
   }
 
   function canArmWithoutCode(a) {
-    return a && a.state === 'disarmed' && a.attributes.code_arm_required === false;
+    return a && a.state === 'disarmed' && a.attributes?.code_arm_required === false;
   }
 
   // Alarmo may accept a wrong code silently (it fires an event instead of an error), so success is
@@ -996,22 +1017,18 @@
     function current() { return ui[scope] === s && s.waiting === attempt; }
     s.waitingFrom = a ? a.state : null;
     rerender(scope);
-    var deadline = setTimeout(function () {
+    // Allow the whole five seconds for a state change, even after a service reply.
+    setTimeout(function () {
       if (!current()) return;
+      if (attempt.replied && st(C.alarm)?.state === s.waitingFrom)
+        return fail(s, scope, t(noPin ? 'armFailed' : 'wrongCode'));
       fail(s, scope, t('unconfirmed'));
       toast(t('unconfirmed'), 'error');
       ha.reconnect();
     }, 5000);
     ha.callService('alarm_control_panel', service, data, C.alarm).then(function () {
-      clearTimeout(deadline);
-      if (!current()) return;
-      setTimeout(function () {
-        if (!current()) return;
-        var now = st(C.alarm);
-        if (now && now.state === s.waitingFrom) fail(s, scope, t(noPin ? 'armFailed' : 'wrongCode'));
-      }, 2500);
+      attempt.replied = true;
     }, function (err) {
-      clearTimeout(deadline);
       if (!current()) return;
       var msg = err && (/code/i.test(err.code || '') || /code/i.test(err.message || '')) ? t('wrongCode') : t('failed');
       fail(s, scope, noPin ? t('armFailed') : msg);

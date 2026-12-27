@@ -348,6 +348,7 @@ test('invalid PRIM responses cannot block the entry keypad',async()=>{
   p.mock.states[line.departures].attributes.MonitoredStopVisit={};
   p.mock.states[line.traffic].attributes.disruptions=[{messages:{}}];
   p.mock.demo('door');
+  p.mock._emit([line.departures,line.traffic]);
   assert.match(p.html('takeover'),/pad-keys/);
   assert.match(p.html('transit'),/Unavailable.*Unavailable/);
   p.mock._set(line.departures,'2',{MonitoredStopVisit:[null,{}]});
@@ -614,4 +615,134 @@ test('automatic arming has no extra delay when the router reports the second pho
   assert.deepEqual(entry.triggers.map(t=>t.entity_id),[[one]]);
   assert.equal(entry.actions.at(-1).action,'alarm_control_panel.alarm_disarm');
   assert.throws(()=>wifiEntry([one],'1234'));
+});
+
+test('an acknowledged alarm command still times out when the entity goes missing', async () => {
+  for (const state of ['unavailable', 'unknown', null]) {
+    const p = await simulation({frame:true});
+    const calls = [];
+    p.mock.callService = async (domain, service) => { if (domain === 'alarm_control_panel') calls.push(service); };
+    p.click('arm');
+    p.click('closeSheet');
+    p.click('arm');
+    assert.doesNotMatch(p.html('sheet'), /closeSheet/);
+    await p.advance(50);
+    if (state) p.mock._alarm(state);
+    else { delete p.mock.states[p.c.alarm]; p.mock._emit([p.c.alarm]); }
+    await p.advance(4950);
+    assert.equal(p.html('sheet'), '');
+    assert.match(p.elements['#toast'].textContent, /No confirmation/);
+    assert.match(p.html('banner'), /Reconnecting/);
+    await p.advance(4001);
+    assert.deepEqual(calls, ['alarm_arm_away']);
+  }
+});
+
+test('busy disarm cannot be dismissed or repeated and a state update confirms it', async () => {
+  const p = await simulation();
+  p.mock.demo('armed');
+  let calls = 0;
+  p.mock.callService = async () => { calls++; };
+  p.click('disarm');
+  await p.submit('sheet', '1234');
+  await p.advance(3000);
+  assert.match(p.html('sheet'), /is-busy/);
+  p.click('closeSheet');
+  p.click('disarm');
+  await p.submit('sheet', '1234');
+  assert.match(p.html('sheet'), /is-busy/);
+  assert.equal(calls, 1);
+  p.mock._alarm('disarmed');
+  await p.advance(5500);
+  assert.equal(p.html('sheet'), '');
+  assert.equal(p.html('banner'), '');
+});
+
+test('small doorbell clock skew wakes once and refreshes the hidden alarm card', async () => {
+  const p = await simulation();
+  await p.advance(90000); p.tick();
+  p.mock.demo('armed');
+  const stamp = new Date(p.now() + 150).toISOString();
+  p.mock._set(p.c.doorbell, stamp);
+  assert.doesNotMatch(p.ambient(), /is-on/);
+  assert.match(p.html('takeover'), /Someone is at the door/);
+  p.click('dismiss');
+  assert.match(p.html('alarm'), /Disarm/);
+  await p.advance(500);
+  p.mock._emit([p.c.doorbell]);
+  assert.equal(p.html('takeover'), '');
+});
+
+test('automatic wakes never extend the 20 second PIN lifetime on either keypad', async () => {
+  for (const scope of ['tk', 'sheet']) {
+    const p = await simulation();
+    p.mock.demo('armed');
+    if (scope === 'tk') p.mock.demo('door');
+    else p.click('disarm');
+    p.key(scope, '1');
+    await p.advance(19000);
+    p.mock.demo('ring');
+    p.mock._emit([p.c.alarm]);
+    const id = scope === 'tk' ? 'takeover' : 'sheet';
+    assert.match(p.html(id), /<i class="is-on"/);
+    await p.advance(1000); p.tick();
+    assert.doesNotMatch(p.html(id), /<i class="is-on"/);
+  }
+});
+
+test('malformed alarm metadata cannot hide entry and sensor updates preserve pressed buttons', async () => {
+  const p = await simulation();
+  p.mock._alarm('arming', {arm_mode:42, changed_by:123});
+  p.click('disarm');
+  function unchanged(id) {
+    const el = p.elements['#'+id];
+    assert.match(el.innerHTML, /pad-keys/);
+    let writes = 0, html = el.innerHTML;
+    Object.defineProperty(el, 'innerHTML', {get:()=>html, set(value){writes++; html=value;}});
+    p.mock._emit([p.c.peephole.battery, p.c.weather]);
+    assert.equal(writes, 0);
+  }
+  unchanged('sheet');
+  p.mock._alarm('pending', {changed_by:123, delay:30});
+  unchanged('takeover');
+  await p.submit('tk','1234');
+  assert.equal(p.alarm(), 'disarmed');
+});
+
+test('frame respects Home only, multiple non-Away modes and disabled arming', async () => {
+  const p = await simulation({frame:true});
+  p.c.armModes = ['home'];
+  p.click('arm');
+  await p.advance(250);
+  assert.equal(p.alarm(), 'armed_home');
+  p.mock._alarm('disarmed');
+  p.c.armModes = ['home','night'];
+  p.click('arm');
+  assert.match(p.html('sheet'), /data-m="home".*data-m="night"/);
+  assert.doesNotMatch(p.html('sheet'), /data-m="away"/);
+  p.click('closeSheet');
+  p.c.armModes = [];
+  p.mock._emit([p.c.alarm]);
+  assert.doesNotMatch(p.html('alarm'), /data-act="arm"/);
+});
+
+test('unavailable lights stay disabled and device failures never blame the alarm', async () => {
+  const p = await simulation();
+  const id = 'light.test', cover = 'cover.test';
+  p.c.lights = [{entity:id, name:'Test'}];
+  p.c.covers = [{entity:cover, name:'Cover'}];
+  p.mock.states[id] = {state:'unavailable',attributes:{}};
+  p.mock.states[cover] = {state:'open',attributes:{}};
+  p.mock._emit([id,cover]);
+  assert.match(p.html('tiles'), /data-act="light"[^>]+disabled/);
+  const calls = [];
+  p.mock.callService = async (domain) => { calls.push(domain); throw Error('rejected'); };
+  p.click('light', {'data-e':id});
+  assert.equal(calls.length, 0);
+  p.mock._set(id,'on');
+  p.click('light', {'data-e':id});
+  p.click('cover', {'data-e':cover,'data-s':'close_cover'});
+  await p.advance(0);
+  assert.deepEqual(calls, ['light','cover']);
+  assert.match(p.elements['#toast'].textContent, /Device command failed.*rejected/);
 });

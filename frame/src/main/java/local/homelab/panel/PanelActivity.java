@@ -17,10 +17,13 @@ import java.io.IOException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import org.mozilla.gecko.process.MemoryController;
 import org.mozilla.geckoview.*;
 
 public final class PanelActivity extends Activity {
     private static final String TAG = "PanelActivity";
+    // On the 1 GiB frame Android can kill the renderer around 600 MiB.
+    private static final int TRIM_TAB_KB = 256 * 1024;
     private final ScheduledExecutorService diagnostics = Executors.newSingleThreadScheduledExecutor();
     private PanelSite site;
     private GeckoSession session;
@@ -58,11 +61,12 @@ public final class PanelActivity extends Activity {
 
     private void openPanel() {
         if (isFinishing() || isDestroyed()) return;
+        view.removeCallbacks(reopen);
+        openedAt = SystemClock.elapsedRealtime();
         if (session != null && session.isOpen()) {
             session.loadUri(PanelSite.ORIGIN + "/");
             return;
         }
-        view.removeCallbacks(reopen);
         // Gecko closes the session and drops its surface before notifying us.
         view.releaseSession();
         session = new GeckoSession();
@@ -73,7 +77,9 @@ public final class PanelActivity extends Activity {
         session.setNavigationDelegate(new GeckoSession.NavigationDelegate() {
             @Override public GeckoResult<String> onLoadError(GeckoSession current, String uri,
                                                                WebRequestError error) {
-                if (uri != null && !uri.startsWith(PanelSite.ORIGIN + "/")) {
+                if (uri != null && uri.startsWith(PanelSite.ORIGIN + "/")) {
+                    recover(current, "local load failed");
+                } else if (uri != null) {
                     view.post(() -> {
                         if (current == session && current.isOpen())
                             current.loadUri(PanelSite.ORIGIN + "/?error=network");
@@ -82,7 +88,6 @@ public final class PanelActivity extends Activity {
                 return null;
             }
         });
-        openedAt = SystemClock.elapsedRealtime();
         session.open(GeckoRuntime.getDefault(getApplicationContext()));
         view.setSession(session);
         session.loadUri(PanelSite.ORIGIN + "/");
@@ -104,12 +109,20 @@ public final class PanelActivity extends Activity {
             manager.getMemoryInfo(ram);
             StringBuilder line = new StringBuilder("availableKB=").append(ram.availMem / 1024)
                 .append(" lowMemory=").append(ram.lowMemory);
+            boolean trim = false;
             var processes = manager.getRunningAppProcesses();
             if (processes != null) for (var process : processes) {
                 if (!process.processName.startsWith(getPackageName() + ":tab")) continue;
                 var info = manager.getProcessMemoryInfo(new int[]{process.pid});
-                if (info.length > 0) line.append(" pid=").append(process.pid)
-                    .append(" tabPssKB=").append(info[0].getTotalPss());
+                if (info.length == 0) continue;
+                int kb = info[0].getTotalPss();
+                line.append(" pid=").append(process.pid).append(" tabPssKB=").append(kb);
+                if (kb >= TRIM_TAB_KB) trim = true;
+            }
+            if (trim) {
+                // Ask Gecko to reclaim caches without interrupting an active keypad or command.
+                new MemoryController().onLowMemory();
+                line.append(" requestedGeckoTrim=true");
             }
             Log.i(TAG, line.toString());
         } catch (RuntimeException error) {

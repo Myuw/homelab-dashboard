@@ -109,6 +109,7 @@
     clearTimeout(this.timers.alarm);
     var a = { delay: null, expiration: null };
     Object.assign(a, attrs || {});
+    if (state === 'disarmed') a.arm_mode = null;
     this._set(C.alarm, state, a);
   };
 
@@ -165,13 +166,13 @@
       }
     } else if (what === 'trigger') {
       this._alarm('triggered');
-      this._set(C.siren.entity, 'on');
+      this._set(C.siren?.entity, 'on');
       this.timers.alarm = setTimeout(function () {
-        self._set(C.siren.entity, 'off');
+        self._set(C.siren?.entity, 'off');
         self._alarm(a.attributes.arm_mode || 'disarmed');
       }, 180000);
     } else if (what === 'ring') {
-      this._set(C.peephole.image, null, { entity_picture: svgShot() });
+      this._set(C.peephole?.image, null, { entity_picture: svgShot() });
       this._set(C.doorbell, new Date(Date.now()).toISOString());
     } else if (what === 'disrupt') {
       var disruptedLine = C.transit?.lines?.[1];

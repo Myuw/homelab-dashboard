@@ -67,6 +67,15 @@ Set `haUrl` in the private copy to your Home Assistant HTTPS origin without a
 trailing slash. The app uses a loopback callback for sign-in. Hold two fingers
 on the display for 1.5 seconds to open the reload and settings menu.
 
+Sign-in is stored separately for each HTTPS origin. When upgrading from a
+build that stored a token without its server address, sign in once more.
+
+On the frame, Arm selects Away when available. Otherwise it selects the
+only configured mode or shows a picker. Set `armModes` to `[]` to hide Arm.
+Home Assistant decides whether arming requires a PIN. The panel waits for
+an alarm state change before confirming a command. If confirmation times
+out, check the alarm state before trying again.
+
 The build targets ARMv7 and uses GeckoView. The debug build was tested with
 JDK 21, Gradle 9.5.1, Android SDK 36 and Build Tools 36.1.0.
 
@@ -85,7 +94,10 @@ To check a blank screen, connect ADB and run
 `adb logcat -v time -s PanelActivity`. The launcher logs crashes, kills,
 memory warnings and a memory sample after one minute and every five minutes
 thereafter. Compare `tabPssKB` for the same renderer PID with `availableKB`
-for the frame. Capture the log before rebooting.
+for the frame. Capture the log before rebooting. On the 1 GiB display, a
+renderer sample at or above 256 MiB prompts Gecko to reclaim memory. The
+log records `requestedGeckoTrim=true`. Check subsequent samples to see
+whether memory fell. The request keeps the active page and keypad open.
 
 ## Optional Home Assistant examples
 
@@ -114,5 +126,5 @@ Use Node.js with its built-in test runner and Python 3 with Jinja2 installed.
 
 ```sh
 node --test *.test.cjs
-python3 ha/test_presence.py
+python3 -m unittest discover -s ha
 ```

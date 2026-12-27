@@ -13,7 +13,6 @@ final class PanelSite implements Closeable {
     static final int PORT = 8765;
     static final String ORIGIN = "http://" + HOST + ":" + PORT;
     private final ServerSocket server;
-    private final ExecutorService workers = Executors.newFixedThreadPool(8);
     private final AssetManager assets;
 
     PanelSite(AssetManager assets) throws IOException {
@@ -25,14 +24,22 @@ final class PanelSite implements Closeable {
     }
 
     private void accept() {
-        while (!server.isClosed()) {
-            try {
-                Socket socket = server.accept();
-                workers.execute(() -> serve(socket));
-            } catch (IOException error) {
-                if (!server.isClosed()) Log.w("PanelSite", "Asset listener closed", error);
-                break;
+        // Backpressure on the listener instead of queueing open sockets between reloads.
+        var workers = new ThreadPoolExecutor(0, 8, 30, TimeUnit.SECONDS,
+            new SynchronousQueue<>(), new ThreadPoolExecutor.CallerRunsPolicy());
+        try {
+            while (!server.isClosed()) {
+                try {
+                    Socket socket = server.accept();
+                    workers.execute(() -> serve(socket));
+                } catch (IOException error) {
+                    if (server.isClosed()) break;
+                    Log.w("PanelSite", "Retrying asset listener", error);
+                    android.os.SystemClock.sleep(1000);
+                }
             }
+        } finally {
+            workers.shutdown();
         }
     }
 
@@ -70,6 +77,5 @@ final class PanelSite implements Closeable {
 
     @Override public void close() throws IOException {
         server.close();
-        workers.shutdownNow();
     }
 }
