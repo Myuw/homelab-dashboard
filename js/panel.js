@@ -775,7 +775,9 @@
       return;
     }
     var body;
-    if (s.kind === 'arm' && !s.mode) {
+    if (s.kind === 'arm' && !s.mode && window.frameAuth) {
+      body = '<h2>' + esc(s.error) + '</h2><button class="btn" data-act="arm">' + t('retry') + '</button>';
+    } else if (s.kind === 'arm' && !s.mode) {
       body = '<h2>' + (s.error ? esc(s.error) : t('chooseMode')) + '</h2><div class="modes">' + (C.armModes || ['away']).map(function (m) {
         return '<button class="mode" data-act="mode" data-m="' + m + '">' + icon(m === 'night' ? 'moon' : m === 'home' ? 'home' : 'shield', 44) + '<b>' + t('mode_' + m) + '</b></button>';
       }).join('') + '</div>';
@@ -892,7 +894,12 @@
         renderSheet();
       });
     }
-    else if (act === 'arm') { ui.sheet = { kind: 'arm', mode: null, code: '', error: '' }; renderSheet(); }
+    else if (act === 'arm') {
+      if (ui.sheet?.busy) return;
+      ui.sheet = { kind: 'arm', mode: window.frameAuth ? 'away' : null, code: '', error: '' };
+      if (ui.sheet.mode && canArmWithoutCode(st(C.alarm))) submitAlarm(ui.sheet, 'sheet');
+      else renderSheet();
+    }
     else if (act === 'disarm') { ui.sheet = { kind: 'disarm', code: '', error: '' }; renderSheet(); }
     else if (act === 'closeSheet') { ui.sheet = null; renderSheet(); }
     else if (act === 'lineInfo') { ui.sheet = { kind: 'line', i: +b.getAttribute('data-i') }; renderSheet(); }

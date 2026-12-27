@@ -3,10 +3,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-async function simulation() {
+async function simulation({frame=false}={}) {
   const events={}, elements={}, timers=new Set();
   let time=Date.now(), mock;
   const window={PANEL_DEMO:true,innerWidth:1280, innerHeight:800,addEventListener(){}};
+  if(frame) window.frameAuth={start:async()=>null};
   const document={
     addEventListener(name,fn,capture){if(name!=='click'||!capture)events[name]=fn;},
     removeEventListener(){},
@@ -406,22 +407,20 @@ test('unanswered disarm reconnects once, never retries a PIN and ignores a late 
   assert.equal(p.html('banner'),'');
 });
 
-test('Away sends no code, counts down 30 seconds, then requires a PIN to disarm',async()=>{
-  const p=await simulation();
+test('one frame tap arms Away without a code, counts down 30 seconds, then requires a PIN to disarm',async()=>{
+  const p=await simulation({frame:true});
   assert.equal(p.c.alarm,'alarm_control_panel.example');
   const calls=[],call=p.mock.callService.bind(p.mock);
   p.mock.callService=(...args)=>{calls.push(args);return call(...args);};
   p.click('arm');
-  assert.match(p.html('sheet'),/data-m="home"/);
-  assert.doesNotMatch(p.html('sheet'),/data-m="night"/);
-  assert.equal(calls.length,0);
-  p.click('mode',{'data-m':'away'});
-  p.click('mode',{'data-m':'home'});
+  assert.doesNotMatch(p.html('sheet'),/data-act="mode"|pad-keys/);
+  assert.equal(calls.length,1);
+  p.click('arm');
   assert.equal(calls.length,1);
   assert.equal(calls[0][1],'alarm_arm_away');
   assert.equal('code' in calls[0][2],false);
-  assert.doesNotMatch(p.html('sheet'),/pad-keys/);
   await p.advance(250);
+  assert.equal(p.html('sheet'),'');
   assert.match(p.html('alarm'),/0:30/);
   await p.advance(29999);
   assert.equal(p.alarm(),'arming');
@@ -438,9 +437,24 @@ test('Away sends no code, counts down 30 seconds, then requires a PIN to disarm'
   assert.match(p.html('alarm'),/by Wi-Fi arrival/);
 });
 
+test('failed frame arming offers a retry without a mode picker',async()=>{
+  const p=await simulation({frame:true});
+  const call=p.mock.callService;
+  p.mock.callService=()=>Promise.reject(new Error('door open'));
+  p.click('arm');
+  await p.advance(0);
+  assert.match(p.html('sheet'),/Could not arm/);
+  assert.doesNotMatch(p.html('sheet'),/data-act="mode"|pad-keys/);
+  assert.match(p.html('sheet'),/data-act="arm"/);
+  p.mock.callService=call;
+  p.click('arm');
+  await p.advance(250);
+  assert.equal(p.alarm(),'arming');
+});
+
 test('Cancel requires a PIN even with ten seconds left',async()=>{
-  const p=await simulation();
-  p.click('arm');p.click('mode',{'data-m':'away'});
+  const p=await simulation({frame:true});
+  p.click('arm');
   await p.advance(20250);
   assert.match(p.html('alarm'),/Cancel/);
   p.click('disarm');
@@ -455,9 +469,9 @@ test('Cancel requires a PIN even with ten seconds left',async()=>{
 });
 
 test('missing or enabled arm PIN requirement still opens keypad',async()=>{
-  const p=await simulation();
+  const p=await simulation({frame:true});
   delete p.mock.states[p.c.alarm].attributes.code_arm_required;
-  p.click('arm');p.click('mode',{'data-m':'away'});
+  p.click('arm');
   assert.match(p.html('sheet'),/pad-keys/);
   await p.submit('sheet','');
   assert.equal(p.alarm(),'disarmed');
@@ -476,7 +490,11 @@ test('missing or enabled arm PIN requirement still opens keypad',async()=>{
 
 test('Home entry accepts the demo PIN before the 30s deadline and cancels the siren',async()=>{
   const p=await simulation();
-  p.click('arm'); p.click('mode',{'data-m':'home'});
+  p.click('arm');
+  assert.match(p.html('sheet'),/data-m="away"/);
+  assert.match(p.html('sheet'),/data-m="home"/);
+  assert.doesNotMatch(p.html('sheet'),/data-m="night"/);
+  p.click('mode',{'data-m':'home'});
   assert.doesNotMatch(p.html('sheet'),/pad-keys/);
   await p.advance(250);
   assert.equal(p.alarm(),'armed_home');
