@@ -135,7 +135,7 @@
         }
         if (domain === 'vacuum') {
           clearTimeout(self.timers.dock);
-          self._set(entityId, service === 'start' ? 'cleaning' : service === 'stop' ? 'idle' : 'returning');
+          self._set(entityId, {start:'cleaning', stop:'idle', pause:'paused', return_to_base:'returning'}[service]);
           if (service === 'return_to_base') self.timers.dock = setTimeout(function () { self._set(entityId, 'docked'); }, 6000);
           return resolve();
         }

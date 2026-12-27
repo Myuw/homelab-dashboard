@@ -75,6 +75,64 @@ test('Dock waits for Stop, ignores repeat taps and never offers Start between co
   assert.match(p.html('tiles'),/Docked.*data-s="start"/);
 });
 
+test('Dock waits for the vacuum state even when Stop returns immediately',async()=>{
+  const p=await simulation({vacuum:true});
+  const calls=[];
+  p.mock.callService=async(_,service)=>{calls.push(service);};
+  p.mock._set(p.c.vacuum,'cleaning',{supported_features:28700});
+  p.click('vac',{'data-s':'return_to_base'});
+  await p.advance(2000);
+  assert.deepEqual(calls,['stop']);
+  assert.match(p.html('tiles'),/Stopping…/);
+  p.mock._set(p.c.vacuum,'idle');
+  await p.advance(0);
+  assert.deepEqual(calls,['stop','return_to_base']);
+  p.mock._set(p.c.vacuum,'returning');
+  await p.advance(15000);
+  assert.doesNotMatch(p.html('tiles'),/Stop & dock/);
+  assert.deepEqual(calls,['stop','return_to_base']);
+});
+
+test('an ignored Stop falls back to Pause once and waits before docking',async()=>{
+  const p=await simulation({vacuum:true});
+  const calls=[],send=p.mock.callService.bind(p.mock);
+  p.mock.callService=async(...args)=>{
+    calls.push(args[1]);
+    if(args[1]!=='stop')return send(...args);
+  };
+  p.mock._set(p.c.vacuum,'cleaning',{supported_features:28700});
+  p.click('vac',{'data-s':'return_to_base'});
+  await p.advance(3000);
+  assert.deepEqual(calls,['stop','pause']);
+  await p.advance(250);
+  assert.equal(p.mock.states[p.c.vacuum].state,'paused');
+  assert.deepEqual(calls,['stop','pause','return_to_base']);
+  await p.advance(6500);
+  assert.match(p.html('tiles'),/Docked/);
+});
+
+test('no late dock after a timeout, lost connection or automatic return',async()=>{
+  for(const outcome of ['timeout','offline','returning','docked']) {
+    const p=await simulation({vacuum:true});
+    const calls=[];
+    p.mock.callService=async(domain,service)=>{if(domain==='vacuum')calls.push(service);};
+    p.mock._set(p.c.vacuum,'cleaning');
+    p.click('vac',{'data-s':'return_to_base'});
+    await p.advance(100);
+    if(outcome==='offline')p.mock.demo('offline');
+    else if(outcome==='timeout')await p.advance(15000);
+    else p.mock._set(p.c.vacuum,outcome);
+    await p.advance(1);
+    assert.doesNotMatch(p.html('tiles'),/Stopping…|Docking…/);
+    if(outcome==='timeout'||outcome==='offline')
+      assert.match(p.elements['#toast'].textContent,/Vacuum command not confirmed/);
+    await p.advance(5000);
+    p.mock._set(p.c.vacuum,'idle');
+    await p.advance(1);
+    assert.deepEqual(calls,['stop']);
+  }
+});
+
 test('vacuum waits for delayed state updates and reports a failed Stop without sending GoHome',async()=>{
   const p=await simulation({vacuum:true});
   const calls=[];
@@ -87,6 +145,7 @@ test('vacuum waits for delayed state updates and reports a failed Stop without s
   p.mock._set(p.c.vacuum,'idle');
   assert.match(p.html('tiles'),/Starting…/);
   p.mock._set(p.c.vacuum,'cleaning');
+  await p.advance(0);
   assert.match(p.html('tiles'),/Stop & dock/);
   p.mock._set(p.c.vacuum,'paused');
   assert.match(p.html('tiles'),/data-s="return_to_base"/);

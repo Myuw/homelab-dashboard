@@ -78,6 +78,7 @@
       renderAmbient();
       if (s === 'connected') { loadForecast(); loadMotion(); }
       if (s === 'disconnected' || s === 'auth_invalid') {
+        ui.checkVacuum?.();
         if (ui.sheet && ['arm','disarm'].includes(ui.sheet.kind)) ui.sheet = null;
         ui.tk = { code: '', error: '', busy: false };
         renderAll();
@@ -172,7 +173,7 @@
   }
   function onChange(ids) {
     var wasAmbient = ui.ambient;
-    if (ui.vacuumTimer && ids.includes(C.vacuum)) checkVacuum();
+    if (ids.includes(C.vacuum)) ui.checkVacuum?.();
     // Keep the last good poll for estimates even while the clock hides the trains.
     for (var line of C.transit?.lines || []) {
       if (!ids.includes(line.departures)) continue;
@@ -326,7 +327,7 @@
         if (ui.vacuum) vs = t(ui.vacuum);
         else if (!bad(v)) {
           if (canStart) actions += '<button class="btn" data-act="vac" data-s="start">' + icon('play', 22) + t('start') + '</button>';
-          if (v.state !== 'docked') actions += '<button class="btn" data-act="vac" data-s="return_to_base">' + icon('home', 22) + t(canStart ? 'dock' : 'stopDock') + '</button>';
+          if (!['docked', 'returning'].includes(v.state)) actions += '<button class="btn" data-act="vac" data-s="return_to_base">' + icon('home', 22) + t(canStart ? 'dock' : 'stopDock') + '</button>';
         }
         out.push(tileHtml({
           icon: 'vacuum', name: t('vacuum'), state: vs, sub: vb != null ? t('battery', { n: esc(vb) }) : '',
@@ -946,35 +947,54 @@
 
   async function runVacuum(service) {
     var dock = service === 'return_to_base';
-    if ((!dock && service !== 'start') || ui.vacuum || ui.status !== 'connected' || bad(st(C.vacuum))) return;
-    ui.vacuum = dock ? 'v_stopping' : 'v_starting';
+    var v = st(C.vacuum);
+    if ((!dock && service !== 'start') || ui.vacuum || ui.status !== 'connected' || bad(v)) return;
+    var home = ['returning', 'docked'];
+    if (dock && home.includes(v.state)) return;
+    var stop = dock && v.state !== 'idle';
+    ui.vacuum = stop ? 'v_stopping' : dock ? 'v_docking' : 'v_starting';
     renderTiles();
     try {
-      // Matter's GoHome command alone can leave a cleaning job active.
-      if (dock) {
-        await ha.callService('vacuum', 'stop', {}, C.vacuum);
+      if (stop) {
+        // Matter can acknowledge a mode change while the robot is still cleaning.
+        var stopped = ['idle', 'paused', ...home];
+        var canPause = v.attributes.supported_features & 4; // VacuumEntityFeature.PAUSE
+        try {
+          await ha.callService('vacuum', 'stop', {}, C.vacuum);
+          await waitForVacuum(stopped, canPause ? 3000 : 15000);
+        } catch (err) {
+          if (!canPause || ui.status !== 'connected' || st(C.vacuum)?.state !== 'cleaning') throw err;
+          await ha.callService('vacuum', 'pause', {}, C.vacuum);
+          await waitForVacuum(stopped);
+        }
+        if (home.includes(st(C.vacuum)?.state)) return;
         ui.vacuum = 'v_docking';
         renderTiles();
       }
-      if (!dock || st(C.vacuum)?.state !== 'docked')
-        await ha.callService('vacuum', service, {}, C.vacuum);
-      ui.vacuumTimer = setTimeout(() => checkVacuum(true), 15000);
-      checkVacuum();
+      await ha.callService('vacuum', service, {}, C.vacuum);
+      await waitForVacuum(dock ? home : ['cleaning']);
     } catch (err) {
+      toast(t('vacuumFailed') + (err?.message ? ' · ' + err.message : ''), 'error');
+    } finally {
       ui.vacuum = null;
       renderTiles();
-      toast(t('vacuumFailed') + (err?.message ? ' · ' + err.message : ''), 'error');
     }
   }
 
-  function checkVacuum(timeout) {
-    var v = st(C.vacuum);
-    var done = ui.vacuum === 'v_starting' ? v?.state === 'cleaning' : ['returning', 'docked'].includes(v?.state);
-    if (!done && !timeout && !bad(v) && v.state !== 'error') return;
-    clearTimeout(ui.vacuumTimer);
-    ui.vacuumTimer = ui.vacuum = null;
-    if (!done) toast(t('vacuumFailed'), 'error');
-    renderTiles();
+  function waitForVacuum(states, timeout = 15000) {
+    return new Promise(function (resolve, reject) {
+      var timer = setTimeout(() => ui.checkVacuum(true), timeout);
+      ui.checkVacuum = function (expired) {
+        var v = st(C.vacuum);
+        if (ui.status !== 'connected' || bad(v) || v.state === 'error') reject();
+        else if (states.includes(v.state)) resolve();
+        else if (expired) reject();
+        else return;
+        clearTimeout(timer);
+        ui.checkVacuum = null;
+      };
+      ui.checkVacuum();
+    });
   }
 
   function call(domain, service, data, entity) {
